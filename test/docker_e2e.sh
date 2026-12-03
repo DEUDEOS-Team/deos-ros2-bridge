@@ -42,7 +42,7 @@ done
 docker logs "$stm32" 2>&1 | grep -q "UDP test peer ready"
 stm32_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$stm32")
 test -n "$stm32_ip"
-sed -E "s/(udp_remote_ip: )[^ ]+/\1\"$stm32_ip\"/" "$repo/config/params.yaml" > "$config/params.yaml"
+sed -E -e "s/(udp_remote_ip: )[^ ]+/\1\"$stm32_ip\"/" -e "s/(deos_root: )[^ ]+/\1\"\"/" "$repo/config/params.yaml" > "$config/params.yaml"
 mock=$(docker run -d --rm --init --network "$network" -e ROS_DOMAIN_ID=42 \
   -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 "$mock_image" --enable-commands)
 bridge=$(docker run -d --rm --init --network "$network" -e ROS_DOMAIN_ID=42 \

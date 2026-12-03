@@ -8,11 +8,12 @@ services:
     container_name: deos-ros-bridge
     init: true
     network_mode: host
+    ipc: host
     restart: unless-stopped
     environment:
       ROS_DOMAIN_ID: "0"
-      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+      ROS_AUTOMATIC_DISCOVERY_RANGE: "SUBNET"
+      RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
     healthcheck:
       test: [CMD-SHELL, "pgrep -f '^/opt/deos/lib/deos_ros_bridge/deos_ros_bridge_node' >/dev/null"]
       interval: 5s

@@ -12,6 +12,10 @@ RUN source /opt/ros/jazzy/setup.bash && \
         --packages-select deos_ros_bridge --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
 
 FROM ros:jazzy-ros-base
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-jazzy-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 COPY --from=build /opt/deos /opt/deos
 COPY docker/entrypoint.sh /deos_entrypoint.sh
 ENTRYPOINT ["/bin/bash", "/deos_entrypoint.sh"]

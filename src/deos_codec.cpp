@@ -15,15 +15,17 @@ bool DeosCodec::send_frame(ITransport& transport,
                            uint8_t destination, uint8_t command,
                            const void* payload, uint8_t payload_length)
 {
-    uint8_t datagram[1 + kUniversalHeaderSize + DEOS_MAX_PAYLOAD_LEN];
+    alignas(8) uint8_t datagram[1 + kUniversalHeaderSize + DEOS_MAX_PAYLOAD_LEN];
     std::lock_guard<std::mutex> lock(tx_mutex_);
+    const uint8_t seq = tx_seq_.load(std::memory_order_relaxed);
+    const uint8_t src = source_node_id_.load(std::memory_order_relaxed);
     const auto size = encode_datagram(datagram, sizeof(datagram),
-        {destination, source_node_id_, priority, DEOS_PROTOCOL_VERSION,
-         msg_class, service, command, tx_seq_}, payload, payload_length);
+        {destination, src, priority, DEOS_PROTOCOL_VERSION,
+         msg_class, service, command, seq}, payload, payload_length);
     if (size == 0) {
         return false;
     }
-    ++tx_seq_;
+    tx_seq_.store(static_cast<uint8_t>(seq + 1u), std::memory_order_relaxed);
     return transport.send(datagram, size);
 }
 

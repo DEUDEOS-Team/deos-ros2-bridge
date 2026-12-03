@@ -2,6 +2,7 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstring>
 #include <poll.h>
 #include <iostream>
@@ -48,13 +49,20 @@ bool UdpTransport::init(const std::string& remote_ip, uint16_t remote_port,
 {
     close();
 
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         std::cerr << "[UdpTransport] Failed to create socket: " << std::strerror(errno) << std::endl;
         return false;
     }
 
-    // Set remote address (STM32)
+    int reuse = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+    // Pre-size kernel socket buffers to prevent micro-burst drops under high-rate telemetry
+    int sock_buf_bytes = 262144;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sock_buf_bytes, sizeof(sock_buf_bytes));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sock_buf_bytes, sizeof(sock_buf_bytes));
+
     std::memset(&remote_addr_, 0, sizeof(remote_addr_));
     remote_addr_.sin_family = AF_INET;
     remote_addr_.sin_port = htons(remote_port);
@@ -88,7 +96,7 @@ bool UdpTransport::init(const std::string& remote_ip, uint16_t remote_port,
 
     remote_ip_ = remote_ip;
     remote_port_ = remote_port;
-    socket_fd_.store(fd);
+    socket_fd_.store(fd, std::memory_order_release);
     std::cout << "[UdpTransport] Local UDP port " << remote_port << ", remote target: "
               << remote_ip << ":" << remote_port << ", interface: "
               << (interface.empty() ? "automatic" : interface) << std::endl;
@@ -96,13 +104,12 @@ bool UdpTransport::init(const std::string& remote_ip, uint16_t remote_port,
 }
 
 bool UdpTransport::send_iovec(const struct iovec* iov, size_t iovcnt) {
-    int fd = socket_fd_.load();
+    const int fd = socket_fd_.load(std::memory_order_acquire);
     if (fd < 0 || iov == nullptr || iovcnt == 0) {
         return false;
     }
 
-    struct msghdr msg;
-    std::memset(&msg, 0, sizeof(msg));
+    struct msghdr msg{};
     msg.msg_name = &remote_addr_;
     msg.msg_namelen = sizeof(remote_addr_);
     msg.msg_iov = const_cast<struct iovec*>(iov);
@@ -114,7 +121,7 @@ bool UdpTransport::send_iovec(const struct iovec* iov, size_t iovcnt) {
     }
 
     std::lock_guard<std::mutex> lock(send_mutex_);
-    ssize_t sent = sendmsg(fd, &msg, 0);
+    const ssize_t sent = sendmsg(fd, &msg, MSG_NOSIGNAL);
     return sent == static_cast<ssize_t>(total_expected);
 }
 
@@ -122,34 +129,48 @@ bool UdpTransport::send(const void* data, size_t length) {
     if (data == nullptr || length == 0) {
         return false;
     }
-    struct iovec iov;
+    struct iovec iov{};
     iov.iov_base = const_cast<void*>(data);
     iov.iov_len = length;
     return send_iovec(&iov, 1);
 }
 
 void UdpTransport::close() {
-    int fd = socket_fd_.exchange(-1);
+    const int fd = socket_fd_.exchange(-1, std::memory_order_acq_rel);
     if (fd >= 0) {
         ::close(fd);
     }
 }
 
 void UdpTransport::poll(int timeout_ms) {
-    int fd = socket_fd_.load();
+    const int fd = socket_fd_.load(std::memory_order_acquire);
     if (fd < 0) return;
 
-    struct pollfd pfd;
+    struct pollfd pfd{};
     pfd.fd = fd;
     pfd.events = POLLIN;
 
-    int ret = ::poll(&pfd, 1, timeout_ms);
-    if (ret > 0 && (pfd.revents & POLLIN)) {
-        uint8_t buffer[2048];
+    const int ret = ::poll(&pfd, 1, timeout_ms);
+    if (ret <= 0 || !(pfd.revents & POLLIN)) {
+        return;
+    }
+
+    // Drain all queued UDP datagrams per poll wakeup to minimize syscall overhead and jitter
+    alignas(8) uint8_t buffer[256];
+    for (int burst = 0; burst < 64; ++burst) {
         sockaddr_in sender{};
         socklen_t sender_len = sizeof(sender);
         const ssize_t received = recvfrom(fd, buffer, sizeof(buffer), MSG_DONTWAIT,
-                                         reinterpret_cast<sockaddr*>(&sender), &sender_len);
+                                          reinterpret_cast<sockaddr*>(&sender), &sender_len);
+        if (received < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
         if (received > 0 && rx_callback_ &&
             sender.sin_addr.s_addr == remote_addr_.sin_addr.s_addr &&
             sender.sin_port == remote_addr_.sin_port) {

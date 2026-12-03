@@ -1,5 +1,7 @@
 #include <iostream>
 #include <cassert>
+#include <cmath>
+#include <limits>
 #include <vector>
 #include <cstring>
 #include <thread>
@@ -53,7 +55,7 @@ private:
 // =====================================================================
 void test_kinematics() {
     std::cout << "[TEST] Running AckermannKinematics tests... ";
-    deos::AckermannKinematics kin(2.0, 0.60);
+    deos::AckermannKinematics kin(2.0, 0.60, 1.0, 1.0, false);
 
     // Forward drive
     auto cmd1 = kin.calculate(2.0, 0.0);
@@ -66,9 +68,22 @@ void test_kinematics() {
     assert(cmd2.gear == DEOS_GEAR_REVERSE);
     assert(cmd2.speed_mps == 1.5);
 
-    // Stationary turning
+    // Stationary turning (clamped to 0.60 rad, proportional below 0.60 rad)
     auto cmd3 = kin.calculate(0.0, 1.0);
-    assert(cmd3.steering_angle_rad == 0.60);
+    assert(std::abs(cmd3.steering_angle_rad - 0.60) < 1e-6);
+    auto cmd3_gentle = kin.calculate(0.0, 0.25);
+    assert(std::abs(cmd3_gentle.steering_angle_rad - 0.25) < 1e-6);
+
+    // Inverse-forward Ackermann consistency (zero low-speed saturation)
+    const double target_delta = 0.15;
+    const double v_slow = 0.25;
+    const double omega = kin.compute_yaw_rate(v_slow, target_delta);
+    auto cmd4 = kin.calculate(v_slow, omega);
+    assert(std::abs(cmd4.steering_angle_rad - target_delta) < 1e-6);
+
+    // Non-finite input guard
+    auto cmd_nan = kin.calculate(std::numeric_limits<double>::quiet_NaN(), 0.5);
+    assert(cmd_nan.speed_mps == 0.0 && cmd_nan.steering_angle_rad == 0.0);
 
     std::cout << "PASSED\n";
 }
@@ -93,10 +108,21 @@ void test_safety_supervisor() {
     assert(supervisor.is_motion_permitted());
     assert(supervisor.notify_cmd_vel());
 
-    // Wait for timeout
+    // External E-Stop immediately blocks motion and arms hold
+    supervisor.set_external_estop(true);
+    assert(!supervisor.is_motion_permitted());
+    assert(supervisor.should_hold_stop());
+    assert(supervisor.evaluate_timeouts());
+    supervisor.set_external_estop(false);
+
+    // Re-enable and wait for timeout
+    supervisor.set_autonomy_enabled(true);
+    supervisor.set_motion_enabled(true);
+    assert(supervisor.notify_cmd_vel());
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
-    assert(supervisor.evaluate_timeouts()); // Should trigger emergency stop
-    assert(!supervisor.evaluate_timeouts()); // Already stopped, shouldn't trigger again
+    assert(supervisor.evaluate_timeouts());  // Edge trigger
+    assert(!supervisor.evaluate_timeouts()); // Edge already fired
+    assert(supervisor.should_hold_stop());   // Level hold remains active for UDP re-assertion
 
     std::cout << "PASSED\n";
 }
