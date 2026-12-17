@@ -1,6 +1,7 @@
 #include "deos_ros_bridge/deos_ros_bridge.hpp"
 
 #include "universal_frame.hpp"
+#include "deos_ros_bridge/packet_log.hpp"
 
 #include <deos/deos_codec.h>
 #include <algorithm>
@@ -73,6 +74,8 @@ void DeosRosBridge::init_node()
     this->declare_parameter<double>("emergency_decel_mps2", 3.00);
     this->declare_parameter<double>("steering_rate_deg_s", 90.0);
 
+    packet_log_mode_.store(deos::parse_packet_log_mode(
+        this->declare_parameter<std::string>("packet_log_mode", "off")));
     this->declare_parameter<std::string>("udp_interface", "eth0");
     this->declare_parameter<std::string>("udp_remote_ip", "192.168.1.10");
     this->declare_parameter<int>("udp_remote_port", 5001);
@@ -183,6 +186,10 @@ void DeosRosBridge::init_node()
     safety_ = std::make_unique<deos::SafetySupervisor>(safety_cfg);
 
     codec_ = std::make_unique<deos::DeosCodec>(static_cast<uint8_t>(node_id));
+    codec_->set_tx_observer([this](const deos_header_t& header, const uint8_t* payload,
+                                   uint8_t length, bool success) {
+        log_packet("TX", header, payload, length, success);
+    });
     dispatcher_ = std::make_unique<deos::DeosMessageDispatcher>(static_cast<uint8_t>(node_id));
 
     param_callback_handle_ = this->add_on_set_parameters_callback(
@@ -192,7 +199,14 @@ void DeosRosBridge::init_node()
 
             for (const auto& param : parameters) {
                 const auto& name = param.get_name();
-                if (name == "wheelbase") {
+                if (name == "packet_log_mode") {
+                    try {
+                        (void)deos::parse_packet_log_mode(param.as_string());
+                    } catch (const std::invalid_argument& error) {
+                        result.successful = false;
+                        result.reason = error.what();
+                    }
+                } else if (name == "wheelbase") {
                     const double val = param.as_double();
                     if (val > 0.1) {
                         kinematics_->set_wheelbase(val);
@@ -241,6 +255,13 @@ void DeosRosBridge::init_node()
                     imu_frame_id_ = param.as_string();
                 } else if (name == "base_frame_id") {
                     base_frame_id_ = param.as_string();
+                }
+            }
+            if (result.successful) {
+                for (const auto& param : parameters) {
+                    if (param.get_name() == "packet_log_mode") {
+                        packet_log_mode_.store(deos::parse_packet_log_mode(param.as_string()));
+                    }
                 }
             }
             return result;
@@ -715,6 +736,18 @@ void DeosRosBridge::publish_vcu_enables()
     }
 }
 
+void DeosRosBridge::log_packet(const char* direction, const deos_header_t& header,
+                               const uint8_t* payload, uint8_t length, bool success)
+{
+    if (!deos::should_log_packet(packet_log_mode_.load(), header)) return;
+    const auto line = deos::format_packet_log(direction, header, payload, length, success);
+    if (success) {
+        RCLCPP_INFO(this->get_logger(), "%s", line.c_str());
+    } else {
+        RCLCPP_WARN(this->get_logger(), "%s", line.c_str());
+    }
+}
+
 void DeosRosBridge::handle_incoming_data(const uint8_t* data, size_t length)
 {
     deos_header_t header{};
@@ -722,7 +755,11 @@ void DeosRosBridge::handle_incoming_data(const uint8_t* data, size_t length)
     uint8_t payload_len = 0;
 
     if (codec_->decode_frame(data, length, header, payload, payload_len)) {
+        log_packet("RX", header, payload, payload_len);
         dispatcher_->dispatch(header, payload, payload_len);
+    } else if (packet_log_mode_.load() != 0) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+                            "PACKET RX INVALID bytes=%zu (not dispatched)", length);
     }
 }
 

@@ -19,14 +19,19 @@ bool DeosCodec::send_frame(ITransport& transport,
     std::lock_guard<std::mutex> lock(tx_mutex_);
     const uint8_t seq = tx_seq_.load(std::memory_order_relaxed);
     const uint8_t src = source_node_id_.load(std::memory_order_relaxed);
+    const DatagramHeader header{destination, src, priority, DEOS_PROTOCOL_VERSION,
+                                msg_class, service, command, seq};
     const auto size = encode_datagram(datagram, sizeof(datagram),
-        {destination, src, priority, DEOS_PROTOCOL_VERSION,
-         msg_class, service, command, seq}, payload, payload_length);
+                                     header, payload, payload_length);
     if (size == 0) {
         return false;
     }
     tx_seq_.store(static_cast<uint8_t>(seq + 1u), std::memory_order_relaxed);
-    return transport.send(datagram, size);
+    const bool sent = transport.send(datagram, size);
+    if (tx_observer_) {
+        tx_observer_(header, static_cast<const uint8_t*>(payload), payload_length, sent);
+    }
+    return sent;
 }
 
 bool DeosCodec::decode_frame(const uint8_t* data, size_t length,
