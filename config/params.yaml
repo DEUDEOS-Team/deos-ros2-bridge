@@ -46,7 +46,7 @@
       cmd_vel_timeout_ms: 200          # /deos/control/cmd_vel kesilirse duruş süresi (ms)
       autonomy_timeout_ms: 500
       motion_timeout_ms: 250
-      heartbeat_interval_ms: 500       # Pi -> STM32 periyodik Heartbeat ve IMU abonelik kontrolü (ms)
+      heartbeat_interval_ms: 500       # IMU abonelik saglik/yeniden-deneme kontrol periyodu (ms); Pi->STM32 heartbeat /deos/vehicle/heartbeat topiginden iletilir
       vcu_heartbeat_timeout_ms: 1000   # STM32 Heartbeat kesilirse izinleri düşürme süresi (ms)
       override_autonomy_enable: -1     # -1: VCU durumunu kullan | 0: Zorla Pasif | 1: Zorla Aktif (masaüstü test)
       override_motion_enable: -1       # -1: VCU durumunu kullan | 0: Zorla Pasif | 1: Zorla Aktif (masaüstü test)

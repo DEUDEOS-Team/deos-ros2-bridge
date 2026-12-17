@@ -107,6 +107,8 @@ void DeosRosBridge::init_node()
         "failsafe_emergency_stop_topic", topic_or("/failsafe/out/emergency_stop", "/failsafe/out/emergency_stop"));
     const auto set_state_topic = this->declare_parameter<std::string>(
         "set_state_topic", topic_or("/hardware/set_state", "/vehicle/set_state"));
+    const auto heartbeat_topic = this->declare_parameter<std::string>(
+        "heartbeat_topic", topic_or("/vehicle/heartbeat", "/vehicle/heartbeat"));
 
     const auto sig_left_topic = this->declare_parameter<std::string>(
         "signals_left_topic", topic_or("/actuators/signals/left", "/vehicle/signals/left"));
@@ -284,6 +286,7 @@ void DeosRosBridge::init_node()
     //    RELIABLE + VOLATILE matches both RELIABLE and BEST_EFFORT subscribers!
     // -----------------------------------------------------------------
     const auto reliable_qos = rclcpp::QoS(10).reliable().durability_volatile();
+    const auto heartbeat_qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort().durability_volatile();
     const auto imu_qos = rclcpp::QoS(20).reliable().durability_volatile();
 
     // -----------------------------------------------------------------
@@ -304,6 +307,10 @@ void DeosRosBridge::init_node()
     set_state_sub_ = this->create_subscription<std_msgs::msg::UInt8>(
         set_state_topic, reliable_qos,
         std::bind(&DeosRosBridge::set_state_callback, this, std::placeholders::_1));
+
+    heartbeat_sub_ = this->create_subscription<std_msgs::msg::Empty>(
+        heartbeat_topic, heartbeat_qos,
+        std::bind(&DeosRosBridge::heartbeat_callback, this, std::placeholders::_1));
 
     signals_right_sub_ = this->create_subscription<std_msgs::msg::Bool>(
         sig_right_topic, reliable_qos,
@@ -386,8 +393,8 @@ void DeosRosBridge::init_node()
 
     RCLCPP_INFO(
         this->get_logger(),
-        "DEOS ROS 2 Bridge ready | deos_root='%s' | cmd_vel='%s' | imu='%s' | VCU->enables=%s | Node=0x%02X Proto=0x%02X",
-        root.c_str(), cmd_vel_topic.c_str(), imu_topic.c_str(),
+        "DEOS ROS 2 Bridge ready | deos_root='%s' | cmd_vel='%s' | heartbeat='%s' | imu='%s' | VCU->enables=%s | Node=0x%02X Proto=0x%02X",
+        root.c_str(), cmd_vel_topic.c_str(), heartbeat_topic.c_str(), imu_topic.c_str(),
         vcu_drives_enables_.load() ? "true" : "false",
         codec_->source_node_id(), DEOS_PROTOCOL_VERSION);
 }
@@ -407,14 +414,9 @@ void DeosRosBridge::send_imu_subscription()
 
 void DeosRosBridge::heartbeat_tick()
 {
-    // 1. Send periodic Bridge -> Main STM32 Heartbeat so STM32 discovers/refreshes Pi UDP endpoint
-    deos_heartbeat_payload hb{};
-    hb.current_state = kVcuStateActive;
-    (void)codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
-                             DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
-                             DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb));
-
-    // 2. Re-send IMU subscription if STM32 booted late or reset (unless explicitly rejected by firmware)
+    // Re-send IMU subscription if STM32 booted late or reset (unless explicitly rejected by firmware).
+    // Pi -> Main STM32 heartbeats are strictly forwarded from ROS 2 heartbeat_topic so an autonomy
+    // crash/hang is detected by STM32's autonomy watchdog rather than masked by a bridge timer.
     if (!imu_sub_acknowledged_.load(std::memory_order_acquire) &&
         !imu_sub_rejected_.load(std::memory_order_acquire)) {
         send_imu_subscription();
@@ -867,6 +869,19 @@ void DeosRosBridge::set_state_callback(const std_msgs::msg::UInt8::SharedPtr msg
                        DEOS_NODE_MAIN_STM32, DEOS_CMD_SYSTEM_SET_STATE,
                        &pl, sizeof(pl));
     RCLCPP_INFO(this->get_logger(), "Sent SET_STATE command: 0x%02X to Main STM32", msg->data);
+}
+
+void DeosRosBridge::heartbeat_callback(const std_msgs::msg::Empty::SharedPtr /*msg*/)
+{
+    deos_heartbeat_payload hb{};
+    hb.current_state = static_cast<uint8_t>(DEOS_STATE_UNKNOWN);
+
+    if (!codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
+                            DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
+                            DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb))) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                             "Failed to forward ROS 2 heartbeat to Main STM32");
+    }
 }
 
 void DeosRosBridge::set_light_state(uint8_t light_id, bool enable, bool force_send)

@@ -4,6 +4,7 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 #include <std_msgs/msg/u_int8_multi_array.hpp>
@@ -44,6 +45,7 @@ private:
     void safety_estop_callback(const std_msgs::msg::Bool::SharedPtr msg);
     void failsafe_estop_callback(const std_msgs::msg::Bool::SharedPtr msg);
     void set_state_callback(const std_msgs::msg::UInt8::SharedPtr msg);
+    void heartbeat_callback(const std_msgs::msg::Empty::SharedPtr msg);
 
     // Lighting Subscriptions
     void signals_right_callback(const std_msgs::msg::Bool::SharedPtr msg);
@@ -70,6 +72,7 @@ private:
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr safety_estop_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr failsafe_estop_sub_;
     rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr set_state_sub_;
+    rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr heartbeat_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr signals_right_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr signals_left_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr signals_hazard_sub_;
