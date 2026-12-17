@@ -112,7 +112,7 @@ IMU ve heartbeat dahil görmek için `control` yerine `all` kullanın.
 İzleyiciden Ctrl+C ile çıkmak loglamayı kapatmaz. İşiniz bitince kapatın:
 
 ```bash
-docker exec deos-ros-bridge bash -c 'source /opt/ros/jazzy/setup.bash; ros2 param set /deos_ros_bridge packet_log_mode off'
+docker exec deos-ros-bridge bash -c "source /opt/ros/jazzy/setup.bash; ros2 param set /deos_ros_bridge packet_log_mode '\"off\"'"
 ```
 
 Her satırda RX/TX, kaynak/hedef node, sıra numarası, sınıf, servis, komut ve hex
