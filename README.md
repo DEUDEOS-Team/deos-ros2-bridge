@@ -123,3 +123,28 @@ ifade eder; handler tarafından işlendiği veya ROS'a yayınlandığı garantis
 Geçersiz RX paketleri etkin modda en fazla saniyede bir uyarılır.
 Docker logları 3 × 10 MB ile sınırlıdır. Kalıcı açılış modu `config/params.yaml`
 üzerinden belirlenir; `ros2 param set` değişikliği konteyner yeniden başlatılana kadardır.
+
+### Heartbeat iletimi
+
+Varsayılan olarak `std_msgs/msg/Empty` tipindeki `/deos/vehicle/heartbeat`
+mesajları Main STM32'ye iletilir. `require_autonomy_heartbeat: true` iken
+ROS heartbeat kesilirse bridge kendisi heartbeat üretmez; IMU abonelik kontrolü
+`heartbeat_interval_ms` periyoduyla devam eder. Gelen heartbeat'ler
+`autonomy_heartbeat_min_period_ms` ile sınırlandırılır (varsayılan 50 ms / en çok 20 Hz).
+BEST_EFFORT ve RELIABLE yayıncılar tek BEST_EFFORT aboneliğiyle desteklenir.
+
+Topic adı `vehicle_heartbeat_topic` ile değiştirilebilir. Önceki `main`
+sürümündeki `heartbeat_topic` parametresi de desteklenir; ikisi verilirse
+`vehicle_heartbeat_topic` önceliklidir. `require_autonomy_heartbeat: false`
+yalnız açıkça seçilen test kullanımı için zamanlayıcıdan heartbeat üretir.
+
+Heartbeat entegrasyon testi (Docker gerekir, Pi'ye veya fiziksel STM32'ye bağlanmaz):
+
+```bash
+docker build -t deos-ros-bridge:ci .
+python3 test/heartbeat_integration.py
+```
+
+Test eski topic parametresini, BEST_EFFORT/RELIABLE uyumluluğunu, frekans sınırını,
+ROS heartbeat kesilince iletimin durmasını ve açıkça seçilen test fallback'ini doğrular.
+Oluşturduğu iki konteyneri ve izole ağı sonunda kaldırır.

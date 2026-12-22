@@ -109,8 +109,11 @@ void DeosRosBridge::init_node()
         "failsafe_emergency_stop_topic", topic_or("/failsafe/out/emergency_stop", "/failsafe/out/emergency_stop"));
     const auto set_state_topic = this->declare_parameter<std::string>(
         "set_state_topic", topic_or("/hardware/set_state", "/vehicle/set_state"));
+    // Keep the original main parameter compatible; the arch name takes precedence.
+    const auto heartbeat_topic = this->declare_parameter<std::string>(
+        "heartbeat_topic", topic_or("/vehicle/heartbeat", "/vehicle/heartbeat"));
     const auto vehicle_heartbeat_topic = this->declare_parameter<std::string>(
-        "vehicle_heartbeat_topic", topic_or("/vehicle/heartbeat", "/vehicle/heartbeat"));
+        "vehicle_heartbeat_topic", heartbeat_topic);
 
     const auto sig_left_topic = this->declare_parameter<std::string>(
         "signals_left_topic", topic_or("/actuators/signals/left", "/vehicle/signals/left"));
@@ -300,7 +303,6 @@ void DeosRosBridge::init_node()
     //    RELIABLE + VOLATILE matches both RELIABLE and BEST_EFFORT subscribers!
     // -----------------------------------------------------------------
     const auto reliable_qos = rclcpp::QoS(10).reliable().durability_volatile();
-    const auto heartbeat_qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort().durability_volatile();
     const auto imu_qos = rclcpp::QoS(20).reliable().durability_volatile();
     // BEST_EFFORT + KEEP_LAST(1) + VOLATILE: hem BEST_EFFORT hem RELIABLE heartbeat publisher'lariyla uyumludur
     const auto heartbeat_qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort().durability_volatile();
@@ -434,9 +436,12 @@ void DeosRosBridge::send_stm32_heartbeat()
 {
     deos_heartbeat_payload hb{};
     hb.current_state = kVcuStateActive;
-    (void)codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
-                             DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
-                             DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb));
+    if (!codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
+                            DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
+                            DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb))) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                             "Failed to forward heartbeat to Main STM32");
+    }
 }
 
 void DeosRosBridge::autonomy_heartbeat_callback(const std_msgs::msg::Empty::SharedPtr /*msg*/)
@@ -921,19 +926,6 @@ void DeosRosBridge::set_state_callback(const std_msgs::msg::UInt8::SharedPtr msg
                        DEOS_NODE_MAIN_STM32, DEOS_CMD_SYSTEM_SET_STATE,
                        &pl, sizeof(pl));
     RCLCPP_INFO(this->get_logger(), "Sent SET_STATE command: 0x%02X to Main STM32", msg->data);
-}
-
-void DeosRosBridge::heartbeat_callback(const std_msgs::msg::Empty::SharedPtr /*msg*/)
-{
-    deos_heartbeat_payload hb{};
-    hb.current_state = static_cast<uint8_t>(DEOS_STATE_UNKNOWN);
-
-    if (!codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
-                            DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
-                            DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb))) {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                             "Failed to forward ROS 2 heartbeat to Main STM32");
-    }
 }
 
 void DeosRosBridge::set_light_state(uint8_t light_id, bool enable, bool force_send)
