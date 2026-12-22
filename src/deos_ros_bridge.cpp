@@ -81,6 +81,8 @@ void DeosRosBridge::init_node()
     this->declare_parameter<int>("udp_remote_port", 5001);
     this->declare_parameter<int>("imu_interval_ms", 20);
     this->declare_parameter<int>("heartbeat_interval_ms", 500);
+    this->declare_parameter<bool>("require_autonomy_heartbeat", true);
+    this->declare_parameter<int>("autonomy_heartbeat_min_period_ms", 50);
     this->declare_parameter<int>("vcu_heartbeat_timeout_ms", 1000);
     this->declare_parameter<int>("cmd_vel_timeout_ms", 200);
     this->declare_parameter<int>("autonomy_timeout_ms", 500);
@@ -107,8 +109,8 @@ void DeosRosBridge::init_node()
         "failsafe_emergency_stop_topic", topic_or("/failsafe/out/emergency_stop", "/failsafe/out/emergency_stop"));
     const auto set_state_topic = this->declare_parameter<std::string>(
         "set_state_topic", topic_or("/hardware/set_state", "/vehicle/set_state"));
-    const auto heartbeat_topic = this->declare_parameter<std::string>(
-        "heartbeat_topic", topic_or("/vehicle/heartbeat", "/vehicle/heartbeat"));
+    const auto vehicle_heartbeat_topic = this->declare_parameter<std::string>(
+        "vehicle_heartbeat_topic", topic_or("/vehicle/heartbeat", "/vehicle/heartbeat"));
 
     const auto sig_left_topic = this->declare_parameter<std::string>(
         "signals_left_topic", topic_or("/actuators/signals/left", "/vehicle/signals/left"));
@@ -158,6 +160,9 @@ void DeosRosBridge::init_node()
     imu_interval_ms_.store(static_cast<int>(imu_interval));
 
     const auto hb_interval_ms = std::max<int64_t>(100, this->get_parameter("heartbeat_interval_ms").as_int());
+    require_autonomy_heartbeat_.store(this->get_parameter("require_autonomy_heartbeat").as_bool());
+    autonomy_heartbeat_min_period_ms_.store(
+        static_cast<int>(std::max<int64_t>(10, this->get_parameter("autonomy_heartbeat_min_period_ms").as_int())));
     vcu_heartbeat_timeout_ms_.store(
         static_cast<int>(std::max<int64_t>(250, this->get_parameter("vcu_heartbeat_timeout_ms").as_int())));
     vcu_drives_enables_.store(this->get_parameter("vcu_drives_enables").as_bool());
@@ -245,6 +250,15 @@ void DeosRosBridge::init_node()
                     override_autonomy_enable_.store(static_cast<int>(param.as_int()));
                 } else if (name == "override_motion_enable") {
                     override_motion_enable_.store(static_cast<int>(param.as_int()));
+                } else if (name == "require_autonomy_heartbeat") {
+                    require_autonomy_heartbeat_.store(param.as_bool());
+                } else if (name == "autonomy_heartbeat_min_period_ms") {
+                    if (param.as_int() >= 10) {
+                        autonomy_heartbeat_min_period_ms_.store(static_cast<int>(param.as_int()));
+                    } else {
+                        result.successful = false;
+                        result.reason = "autonomy_heartbeat_min_period_ms must be >= 10 ms";
+                    }
                 } else if (name == "cmd_vel_timeout_ms" || name == "autonomy_timeout_ms" ||
                            name == "motion_timeout_ms" || name == "enable_safety_timeouts") {
                     auto cfg = safety_->config();
@@ -288,6 +302,8 @@ void DeosRosBridge::init_node()
     const auto reliable_qos = rclcpp::QoS(10).reliable().durability_volatile();
     const auto heartbeat_qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort().durability_volatile();
     const auto imu_qos = rclcpp::QoS(20).reliable().durability_volatile();
+    // BEST_EFFORT + KEEP_LAST(1) + VOLATILE: hem BEST_EFFORT hem RELIABLE heartbeat publisher'lariyla uyumludur
+    const auto heartbeat_qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort().durability_volatile();
 
     // -----------------------------------------------------------------
     // 5. Create Subscribers (ROS 2 -> Vehicle)
@@ -308,9 +324,9 @@ void DeosRosBridge::init_node()
         set_state_topic, reliable_qos,
         std::bind(&DeosRosBridge::set_state_callback, this, std::placeholders::_1));
 
-    heartbeat_sub_ = this->create_subscription<std_msgs::msg::Empty>(
-        heartbeat_topic, heartbeat_qos,
-        std::bind(&DeosRosBridge::heartbeat_callback, this, std::placeholders::_1));
+    autonomy_heartbeat_sub_ = this->create_subscription<std_msgs::msg::Empty>(
+        vehicle_heartbeat_topic, heartbeat_qos,
+        std::bind(&DeosRosBridge::autonomy_heartbeat_callback, this, std::placeholders::_1));
 
     signals_right_sub_ = this->create_subscription<std_msgs::msg::Bool>(
         sig_right_topic, reliable_qos,
@@ -393,8 +409,10 @@ void DeosRosBridge::init_node()
 
     RCLCPP_INFO(
         this->get_logger(),
-        "DEOS ROS 2 Bridge ready | deos_root='%s' | cmd_vel='%s' | heartbeat='%s' | imu='%s' | VCU->enables=%s | Node=0x%02X Proto=0x%02X",
-        root.c_str(), cmd_vel_topic.c_str(), heartbeat_topic.c_str(), imu_topic.c_str(),
+        "DEOS ROS 2 Bridge ready | deos_root='%s' | cmd_vel='%s' | imu='%s' | heartbeat='%s' (require=%s) | VCU->enables=%s | Node=0x%02X Proto=0x%02X",
+        root.c_str(), cmd_vel_topic.c_str(), imu_topic.c_str(),
+        vehicle_heartbeat_topic.c_str(),
+        require_autonomy_heartbeat_.load() ? "true" : "false",
         vcu_drives_enables_.load() ? "true" : "false",
         codec_->source_node_id(), DEOS_PROTOCOL_VERSION);
 }
@@ -412,11 +430,45 @@ void DeosRosBridge::send_imu_subscription()
     }
 }
 
+void DeosRosBridge::send_stm32_heartbeat()
+{
+    deos_heartbeat_payload hb{};
+    hb.current_state = kVcuStateActive;
+    (void)codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
+                             DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
+                             DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb));
+}
+
+void DeosRosBridge::autonomy_heartbeat_callback(const std_msgs::msg::Empty::SharedPtr /*msg*/)
+{
+    const auto now = std::chrono::steady_clock::now();
+    const auto min_period_ms =
+        static_cast<int64_t>(autonomy_heartbeat_min_period_ms_.load(std::memory_order_relaxed));
+    {
+        std::lock_guard<std::mutex> lock(hb_mutex_);
+        if (last_forwarded_hb_time_.time_since_epoch().count() > 0) {
+            const auto elapsed_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - last_forwarded_hb_time_).count();
+            if (elapsed_ms < min_period_ms) {
+                return;  // Maks frekans koruma limiti (yanlislikla yuksek Hz yayininda UDP tasmasi onlenir)
+            }
+        }
+        last_forwarded_hb_time_ = now;
+    }
+    send_stm32_heartbeat();
+}
+
 void DeosRosBridge::heartbeat_tick()
 {
-    // Re-send IMU subscription if STM32 booted late or reset (unless explicitly rejected by firmware).
-    // Pi -> Main STM32 heartbeats are strictly forwarded from ROS 2 heartbeat_topic so an autonomy
-    // crash/hang is detected by STM32's autonomy watchdog rather than masked by a bridge timer.
+    // 1. Otonom heartbeat zorunlu degilse (yalnizca masaustu tekil bridge testi),
+    //    periyodik olarak STM32 heartbeat gonder. Normal suruste (require_autonomy_heartbeat=true)
+    //    heartbeat YALNIZCA /deos/vehicle/heartbeat geldikce iletilir; boylece otonom stack
+    //    kilitlenir/cokerse STM32 500 ms icinde FAULT durumuna gecer.
+    if (!require_autonomy_heartbeat_.load(std::memory_order_acquire)) {
+        send_stm32_heartbeat();
+    }
+
+    // 2. Re-send IMU subscription if STM32 booted late or reset (unless explicitly rejected by firmware)
     if (!imu_sub_acknowledged_.load(std::memory_order_acquire) &&
         !imu_sub_rejected_.load(std::memory_order_acquire)) {
         send_imu_subscription();
