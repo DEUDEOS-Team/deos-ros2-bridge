@@ -4,6 +4,7 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 #include <std_msgs/msg/u_int8_multi_array.hpp>
@@ -44,6 +45,7 @@ private:
     void safety_estop_callback(const std_msgs::msg::Bool::SharedPtr msg);
     void failsafe_estop_callback(const std_msgs::msg::Bool::SharedPtr msg);
     void set_state_callback(const std_msgs::msg::UInt8::SharedPtr msg);
+    void autonomy_heartbeat_callback(const std_msgs::msg::Empty::SharedPtr msg);
 
     // Lighting Subscriptions
     void signals_right_callback(const std_msgs::msg::Bool::SharedPtr msg);
@@ -70,6 +72,7 @@ private:
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr safety_estop_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr failsafe_estop_sub_;
     rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr set_state_sub_;
+    rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr autonomy_heartbeat_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr signals_right_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr signals_left_sub_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr signals_hazard_sub_;
@@ -106,6 +109,8 @@ private:
     std::atomic<double> steering_rate_deg_s_{90.0};
     std::atomic<int> imu_interval_ms_{20};
     std::atomic<int> vcu_heartbeat_timeout_ms_{1000};
+    std::atomic<bool> require_autonomy_heartbeat_{true};
+    std::atomic<int> autonomy_heartbeat_min_period_ms_{50};
     std::atomic<bool> vcu_drives_enables_{true};
     std::atomic<bool> command_brake_on_estop_{true};
     std::atomic<int> override_autonomy_enable_{-1};
@@ -116,6 +121,9 @@ private:
     uint8_t vcu_state_{0};
     std::chrono::steady_clock::time_point last_vcu_heartbeat_time_{};
     bool has_vcu_heartbeat_{false};
+
+    std::mutex hb_mutex_;
+    std::chrono::steady_clock::time_point last_forwarded_hb_time_{};
 
     std::atomic<bool> safety_estop_flag_{false};
     std::atomic<bool> failsafe_estop_flag_{false};
@@ -149,6 +157,7 @@ private:
     void init_handlers();
     void check_timeouts();
     void heartbeat_tick();
+    void send_stm32_heartbeat();
     void publish_vcu_enables();
     void command_emergency_stop();
     void update_estop_latch();
