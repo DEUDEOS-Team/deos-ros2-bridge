@@ -98,6 +98,7 @@ private:
     std::unique_ptr<deos::DeosMessageDispatcher> dispatcher_;
 
     // Background Thread & State
+    std::atomic<int> packet_log_mode_{0};
     std::thread rx_thread_;
     std::atomic<bool> running_{true};
     std::string imu_frame_id_{"imu_link"};
@@ -163,6 +164,8 @@ private:
     void update_estop_latch();
     void send_imu_subscription();
     void send_ping(uint32_t id);
+    void log_packet(const char* direction, const deos_header_t& header,
+                    const uint8_t* payload, uint8_t length, bool success = true);
     void handle_incoming_data(const uint8_t* data, size_t length);
     void set_light_state(uint8_t light_id, bool enable, bool force_send = false);
     void publish_vehicle_twist();

@@ -93,3 +93,33 @@ Docker Compose (CycloneDDS aktif):
 ```bash
 docker compose --env-file /dev/null -f deploy/compose.yaml up -d --build
 ```
+
+### Gelen / giden paket logları
+
+`packet_log_mode` çalışma sırasında değiştirilebilir: `off` (varsayılan),
+`control` (IMU örnekleri ve heartbeat hariç), `all` (tüm geçerli paketler).
+Log kapalıyken paket geçmişi tutulmaz. Bu ayar developer/prod modundan bağımsızdır.
+
+Pi'de komut/yanıt loglarını açın:
+
+```bash
+docker exec deos-ros-bridge bash -c 'source /opt/ros/jazzy/setup.bash; ros2 param set /deos_ros_bridge packet_log_mode control'
+docker logs --follow --since 1s deos-ros-bridge 2>&1 | grep --line-buffered 'PACKET '
+```
+
+Yalnız gelenler için grep desenini `PACKET RX`, yalnız gidenler için `PACKET TX` yapın.
+IMU ve heartbeat dahil görmek için `control` yerine `all` kullanın.
+İzleyiciden Ctrl+C ile çıkmak loglamayı kapatmaz. İşiniz bitince kapatın:
+
+```bash
+docker exec deos-ros-bridge bash -c "source /opt/ros/jazzy/setup.bash; ros2 param set /deos_ros_bridge packet_log_mode '\"off\"'"
+```
+
+Her satırda RX/TX, kaynak/hedef node, sıra numarası, sınıf, servis, komut ve hex
+payload bulunur. PING/PONG için ayrıca ondalık `id` yazılır. `TX OK` yalnız yerel
+UDP gönderiminin başarılı olduğunu gösterir; karşı tarafın aldığını doğrulamak
+için ilgili RX yanıtını kontrol edin. `RX OK` protokol doğrulamasını geçtiğini
+ifade eder; handler tarafından işlendiği veya ROS'a yayınlandığı garantisi değildir.
+Geçersiz RX paketleri etkin modda en fazla saniyede bir uyarılır.
+Docker logları 3 × 10 MB ile sınırlıdır. Kalıcı açılış modu `config/params.yaml`
+üzerinden belirlenir; `ros2 param set` değişikliği konteyner yeniden başlatılana kadardır.

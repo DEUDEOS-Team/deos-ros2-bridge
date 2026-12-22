@@ -12,6 +12,7 @@
 #include "deos_ros_bridge/safety_supervisor.hpp"
 #include "deos_ros_bridge/deos_codec.hpp"
 #include "deos_ros_bridge/message_dispatcher.hpp"
+#include "deos_ros_bridge/packet_log.hpp"
 
 // =====================================================================
 // Mock Transport (Proves DIP & Mockability)
@@ -19,11 +20,12 @@
 class MockTransport : public deos::ITransport {
 public:
     std::vector<std::vector<uint8_t>> sent_packets;
+    bool send_success = true;
 
     bool send(const void* data, size_t length) override {
         const auto* ptr = static_cast<const uint8_t*>(data);
         sent_packets.emplace_back(ptr, ptr + length);
-        return true;
+        return send_success;
     }
 
     bool send_iovec(const struct iovec* iov, size_t iovcnt) override {
@@ -169,6 +171,42 @@ void test_codec_and_mock_transport() {
     trailing_pkt[0] = static_cast<uint8_t>(trailing_pkt[0] + 1);
     trailing_pkt.push_back(0x00);
     assert(!codec.decode_frame(trailing_pkt.data(), trailing_pkt.size(), hdr, payload_ptr, payload_len));
+
+    // Logging is opt-in; control excludes only IMU samples and heartbeats.
+    assert(deos::parse_packet_log_mode("off") == 0);
+    assert(deos::parse_packet_log_mode("control") == 1);
+    assert(deos::parse_packet_log_mode("all") == 2);
+    try { deos::parse_packet_log_mode("invalid"); assert(false); }
+    catch (const std::invalid_argument&) {}
+    hdr.message_class = DEOS_CLASS_STATUS;
+    hdr.service = DEOS_SERVICE_SENSORS;
+    hdr.command = DEOS_CMD_SENSOR_IMU_DATA;
+    assert(!deos::should_log_packet(0, hdr));
+    assert(!deos::should_log_packet(1, hdr));
+    assert(deos::should_log_packet(2, hdr));
+    hdr.service = DEOS_SERVICE_SYSTEM;
+    hdr.command = DEOS_CMD_SYSTEM_HEARTBEAT;
+    assert(!deos::should_log_packet(1, hdr));
+    hdr.command = DEOS_CMD_SYSTEM_PONG;
+    assert(deos::should_log_packet(1, hdr));
+    const uint8_t bytes[] = {0x00, 0xff};
+    const auto line = deos::format_packet_log("RX", hdr, bytes, sizeof(bytes), true);
+    assert(line.find("PACKET RX OK") != std::string::npos);
+    assert(line.find("PONG") != std::string::npos);
+    assert(line.find("payload=00 ff") != std::string::npos);
+    // Failed sends must never be logged as successful sends.
+    unsigned observed = 0;
+    codec.set_tx_observer([&](const deos_header_t& h, const uint8_t* p, uint8_t n, bool sent) {
+        assert(h.command == DEOS_CMD_TRACTION_SET_GEAR && n == sizeof(pl));
+        assert(p[0] == DEOS_GEAR_DRIVE && !sent);
+        assert(deos::format_packet_log("TX", h, p, n, sent).find("SEND_FAILED") != std::string::npos);
+        ++observed;
+    });
+    mock.send_success = false;
+    assert(!codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
+                            DEOS_SERVICE_TRACTION, DEOS_NODE_TRACTION,
+                            DEOS_CMD_TRACTION_SET_GEAR, &pl, sizeof(pl)));
+    assert(observed == 1);
 
     std::cout << "PASSED\n";
 }

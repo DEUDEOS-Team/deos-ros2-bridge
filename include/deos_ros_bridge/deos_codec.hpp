@@ -31,7 +31,12 @@ public:
     [[nodiscard]] uint8_t source_node_id() const noexcept { return source_node_id_.load(std::memory_order_relaxed); }
     void set_source_node_id(uint8_t id) noexcept { source_node_id_.store(id, std::memory_order_relaxed); }
 
+    // Set once before starting transport threads; reports local send success, not peer ACK.
+    using TxObserver = std::function<void(const deos_header_t&, const uint8_t*, uint8_t, bool)>;
+    void set_tx_observer(TxObserver observer) { tx_observer_ = std::move(observer); }
+
 private:
+    TxObserver tx_observer_;
     std::atomic<uint8_t> source_node_id_;
     std::mutex tx_mutex_;
     std::atomic<uint8_t> tx_seq_{0};
