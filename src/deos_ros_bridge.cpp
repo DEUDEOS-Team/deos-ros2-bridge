@@ -610,6 +610,7 @@ void DeosRosBridge::init_handlers()
                 const double gx = (deos_get_i16_le(payload + offsetof(deos_imu_all_payload, gyro_x)) * 0.01) * DEG_TO_RAD;
                 const double gy = (deos_get_i16_le(payload + offsetof(deos_imu_all_payload, gyro_y)) * 0.01) * DEG_TO_RAD;
                 const double gz = (deos_get_i16_le(payload + offsetof(deos_imu_all_payload, gyro_z)) * 0.01) * DEG_TO_RAD;
+                latest_yaw_rate_rad_s_.store(static_cast<float>(gz), std::memory_order_release);
 
                 double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
                 {
@@ -694,8 +695,8 @@ void DeosRosBridge::init_handlers()
 
     // 4. Traction Telemetry Handler (Publishes signed speed + TwistWithCovarianceStamped for EKF)
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_STATUS,
-        [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
-            if (len == sizeof(deos_traction_status_payload)) {
+        [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
+            if (header.source == DEOS_NODE_TRACTION && len == sizeof(deos_traction_status_payload)) {
                 const int16_t raw_speed_mm_s = deos_get_i16_le(payload + offsetof(deos_traction_status_payload, current_speed));
                 const float speed_ms = static_cast<float>(raw_speed_mm_s) * 0.001f;
                 {
@@ -714,8 +715,8 @@ void DeosRosBridge::init_handlers()
 
     // 5. Steering Telemetry Handler (Publishes reported wheel angle in rad + measured yaw rate)
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_STATUS,
-        [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
-            if (len == sizeof(deos_steering_status_payload)) {
+        [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
+            if (header.source == DEOS_NODE_STEERING && len == sizeof(deos_steering_status_payload)) {
                 const int16_t raw_angle_cdeg = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, current_angle));
                 const int16_t raw_yaw_cdeg_s = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, chassis_yaw_rate));
                 {
@@ -723,8 +724,10 @@ void DeosRosBridge::init_handlers()
                     last_steering_rx_time_ = std::chrono::steady_clock::now();
                 }
                 const auto wheel_rad = static_cast<float>((static_cast<double>(raw_angle_cdeg) * 0.01) * (M_PI / 180.0));
-                const auto yaw_rad_s = static_cast<float>((static_cast<double>(raw_yaw_cdeg_s) * 0.01) * (M_PI / 180.0));
-                latest_yaw_rate_rad_s_.store(yaw_rad_s, std::memory_order_release);
+                if (raw_yaw_cdeg_s != 0) {
+                    const auto yaw_rad_s = static_cast<float>((static_cast<double>(raw_yaw_cdeg_s) * 0.01) * (M_PI / 180.0));
+                    latest_yaw_rate_rad_s_.store(yaw_rad_s, std::memory_order_release);
+                }
 
                 auto ang_msg = std::make_unique<std_msgs::msg::Float32>();
                 ang_msg->data = wheel_rad;
