@@ -89,7 +89,7 @@ void test_motion_cmd_vel_passthrough() {
     // Service & command name helpers
     assert(std::string(deos_service_name(DEOS_SERVICE_MOTION)) == "MOTION");
     assert(std::string(deos_command_name(DEOS_SERVICE_MOTION, DEOS_CMD_MOTION_CMD_VEL)) == "CMD_VEL");
-    assert(std::string(deos_command_name(DEOS_SERVICE_MOTION, DEOS_CMD_MOTION_SET_BRAKE)) == "SET_BRAKE");
+    assert(std::string(deos_command_name(DEOS_SERVICE_MOTION, DEOS_CMD_MOTION_BRAKE)) == "BRAKE");
 
     std::cout << "PASSED\n";
 }
@@ -139,7 +139,7 @@ void test_codec_and_mock_transport() {
     deos::DeosCodec codec(DEOS_NODE_ROS_BRIDGE);
 
     deos_motion_cmd_vel_payload pl{1500, -350};
-    bool ok = codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
+    bool ok = codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_SETPOINT,
                                DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
                                DEOS_CMD_MOTION_CMD_VEL, &pl, sizeof(pl));
 
@@ -158,7 +158,8 @@ void test_codec_and_mock_transport() {
     bool valid = codec.decode_frame(pkt.data(), pkt.size(), hdr, payload_ptr, payload_len);
     assert(valid);
     assert(hdr.version == DEOS_PROTOCOL_VERSION);
-    assert(hdr.version == 0x12);
+    assert(hdr.version == 0x20);
+    assert(hdr.message_class == DEOS_CLASS_SETPOINT);
     assert(hdr.service == DEOS_SERVICE_MOTION);
     assert(hdr.command == DEOS_CMD_MOTION_CMD_VEL);
     assert(hdr.source == DEOS_NODE_ROS_BRIDGE);
@@ -169,9 +170,9 @@ void test_codec_and_mock_transport() {
     assert(decoded.linear_x == 1500);
     assert(decoded.angular_z == -350);
 
-    // Reject legacy v1.1 (0x11) frame
+    // Reject legacy v1.2 (0x12) frame
     auto legacy_pkt = pkt;
-    legacy_pkt[1 + DEOS_UF_VER_OFFSET] = 0x11;
+    legacy_pkt[1 + DEOS_UF_VER_OFFSET] = 0x12;
     assert(!codec.decode_frame(legacy_pkt.data(), legacy_pkt.size(), hdr, payload_ptr, payload_len));
 
     // Reject frame with trailing byte
@@ -187,21 +188,22 @@ void test_codec_and_mock_transport() {
     try { deos::parse_packet_log_mode("invalid"); assert(false); }
     catch (const std::invalid_argument&) {}
     hdr.message_class = DEOS_CLASS_STATUS;
-    hdr.service = DEOS_SERVICE_SENSORS;
-    hdr.command = DEOS_CMD_SENSOR_IMU_DATA;
+    hdr.service = DEOS_SERVICE_IMU;
+    hdr.command = DEOS_CMD_IMU_ALL_DATA;
     assert(!deos::should_log_packet(0, hdr));
     assert(!deos::should_log_packet(1, hdr));
     assert(deos::should_log_packet(2, hdr));
     hdr.service = DEOS_SERVICE_SYSTEM;
     hdr.command = DEOS_CMD_SYSTEM_HEARTBEAT;
     assert(!deos::should_log_packet(1, hdr));
-    hdr.command = DEOS_CMD_SYSTEM_PONG;
+    hdr.message_class = DEOS_CLASS_RESPONSE;
+    hdr.command = DEOS_CMD_SYSTEM_PING;
     assert(deos::should_log_packet(1, hdr));
-    const uint8_t bytes[] = {0x00, 0xff};
+    const uint8_t bytes[] = {0x00, 0x01, 0x00, 0x00, 0x00};
     const auto line = deos::format_packet_log("RX", hdr, bytes, sizeof(bytes), true);
     assert(line.find("PACKET RX OK") != std::string::npos);
-    assert(line.find("PONG") != std::string::npos);
-    assert(line.find("payload=00 ff") != std::string::npos);
+    assert(line.find("PING") != std::string::npos);
+    assert(line.find("id=1") != std::string::npos);
     // Failed sends must never be logged as successful sends.
     unsigned observed = 0;
     codec.set_tx_observer([&](const deos_header_t& h, const uint8_t* p, uint8_t n, bool sent) {
@@ -213,7 +215,7 @@ void test_codec_and_mock_transport() {
         ++observed;
     });
     mock.send_success = false;
-    assert(!codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
+    assert(!codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_SETPOINT,
                             DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
                             DEOS_CMD_MOTION_CMD_VEL, &pl, sizeof(pl)));
     assert(observed == 1);
@@ -226,14 +228,14 @@ void test_dispatcher() {
     deos::DeosMessageDispatcher dispatcher(DEOS_NODE_ROS_BRIDGE);
 
     bool ping_called = false;
-    dispatcher.register_handler(DEOS_CLASS_NETWORK, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_PING,
+    dispatcher.register_handler(DEOS_CLASS_REQUEST, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_PING,
         [&ping_called](const deos_header_t&, const uint8_t*, uint8_t) {
             ping_called = true;
         });
 
     deos_header_t hdr{};
     hdr.destination = DEOS_NODE_ROS_BRIDGE;
-    hdr.message_class = DEOS_CLASS_NETWORK;
+    hdr.message_class = DEOS_CLASS_REQUEST;
     hdr.service = DEOS_SERVICE_SYSTEM;
     hdr.command = DEOS_CMD_SYSTEM_PING;
 
@@ -243,7 +245,7 @@ void test_dispatcher() {
 
     hdr.message_class = DEOS_CLASS_COMMAND;
     assert(!dispatcher.dispatch(hdr, nullptr, 0));
-    hdr.message_class = DEOS_CLASS_NETWORK;
+    hdr.message_class = DEOS_CLASS_REQUEST;
 
     // Unhandled command
     hdr.command = 0xFE;

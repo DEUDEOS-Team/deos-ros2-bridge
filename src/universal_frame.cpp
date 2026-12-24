@@ -13,9 +13,9 @@ static_assert(kUniversalHeaderSize == DEOS_UNIVERSAL_HEADER_SIZE, "Unexpected DE
 ImuSubscription imu_subscription(uint16_t interval_ms)
 {
     ImuSubscription request{
-        {DEOS_NODE_IMU, DEOS_NODE_ROS_BRIDGE, DEOS_PRIO_CONFIG, DEOS_PROTOCOL_VERSION,
+        {DEOS_NODE_IMU, DEOS_NODE_ROS_BRIDGE, DEOS_PRIO_SERVICE, DEOS_PROTOCOL_VERSION,
          DEOS_CLASS_REQUEST, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_SUBSCRIBE, 0},
-        {DEOS_SERVICE_SENSORS, DEOS_CMD_SENSOR_IMU_DATA}};
+        {DEOS_SERVICE_IMU, DEOS_CMD_IMU_ALL_DATA}};
     static_assert(sizeof(deos_subscribe_req_payload) == 6, "Unexpected SUBSCRIBE payload size");
     deos_put_u16_le(request.payload.data() + 2, interval_ms);
     deos_put_u16_le(request.payload.data() + 4, 0); // Infinite ICD lease.

@@ -11,10 +11,9 @@ from time import monotonic
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/deos_protocol/python"))
 import deos
 
-IMU_KEY = bytes((deos.SERVICE_SENSORS, 1))
+IMU_KEY = bytes((deos.SERVICE_IMU, deos.CMD_IMU_ALL_DATA))
 UNSUPPORTED = 1
-LIGHTING_TURN_ON, LIGHTING_TURN_OFF = 1, 2
-LIGHT_INDEX = {1: 0, 2: 1, 3: 2, 4: 3}
+LIGHT_INDEX = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4}
 
 
 class MockStm32:
@@ -25,7 +24,7 @@ class MockStm32:
         self.interval = None
         self.next_sample = None
         self.sequence = 0
-        self.lights = [0] * 4
+        self.lights = [0] * 5
 
     def send(self, **fields):
         frame = deos.DeosMessage(destination=deos.NODE_ROS_BRIDGE,
@@ -45,21 +44,22 @@ class MockStm32:
             return
         print(f"RX {message}", flush=True)
         key = (message.destination, message.message_class, message.service, message.command)
-        if key == (deos.NODE_MAIN_STM32, deos.CLASS_NETWORK, deos.SERVICE_SYSTEM,
+        if key == (deos.NODE_MAIN_STM32, deos.CLASS_REQUEST, deos.SERVICE_SYSTEM,
                    deos.CMD_SYSTEM_PING) and len(message.payload) == 4:
             self.client = peer
-            self.send(source=deos.NODE_MAIN_STM32, message_class=deos.CLASS_NETWORK,
+            self.send(source=deos.NODE_MAIN_STM32, message_class=deos.CLASS_RESPONSE,
                       priority=deos.PRIO_NETWORK, service=deos.SERVICE_SYSTEM,
-                      command=deos.CMD_SYSTEM_PONG, payload=message.payload)
+                      command=deos.CMD_SYSTEM_PING, payload=bytes([0]) + message.payload)
             return
-        if (key[:3] == (deos.NODE_MAIN_STM32, deos.CLASS_COMMAND, deos.SERVICE_LIGHTING)
-                and message.command in (LIGHTING_TURN_ON, LIGHTING_TURN_OFF)
-                and len(message.payload) == 1 and message.payload[0] in LIGHT_INDEX):
+        if (key == (deos.NODE_MAIN_STM32, deos.CLASS_COMMAND, deos.SERVICE_LIGHTING,
+                    deos.CMD_LIGHTING_SET_LIGHT)
+                and len(message.payload) == 2 and message.payload[0] in LIGHT_INDEX):
             self.client = peer
-            self.lights[LIGHT_INDEX[message.payload[0]]] = int(message.command == LIGHTING_TURN_ON)
+            self.lights[LIGHT_INDEX[message.payload[0]]] = int(message.payload[1] != 0)
             self.send(source=deos.NODE_MAIN_STM32, message_class=deos.CLASS_RESPONSE,
                       priority=message.priority, service=deos.SERVICE_LIGHTING,
-                      command=message.command, payload=bytes([0, *self.lights, 0, 0]))
+                      command=deos.CMD_LIGHTING_SET_LIGHT,
+                      payload=bytes([0, *self.lights[:4], self.lights[4], 0]))
             return
         if key != (deos.NODE_IMU, deos.CLASS_REQUEST, deos.SERVICE_SYSTEM, deos.CMD_SYSTEM_SUBSCRIBE):
             return
@@ -71,11 +71,11 @@ class MockStm32:
         self.client = peer
         result = UNSUPPORTED if self.reject_imu else 0
         self.send(source=deos.NODE_IMU, message_class=deos.CLASS_RESPONSE,
-                  priority=deos.PRIO_CONFIG, service=deos.SERVICE_SYSTEM,
+                  priority=deos.PRIO_SERVICE, service=deos.SERVICE_SYSTEM,
                   command=deos.CMD_SYSTEM_SUBSCRIBE,
-                  payload=bytes([result, result]) + IMU_KEY +
+                  payload=bytes([result]) + IMU_KEY +
                   struct.pack("<H", 0 if result else interval))
-        self.send(source=deos.NODE_MAIN_STM32, message_class=deos.CLASS_NETWORK,
+        self.send(source=deos.NODE_MAIN_STM32, message_class=deos.CLASS_REQUEST,
                   priority=deos.PRIO_NETWORK, service=deos.SERVICE_SYSTEM,
                   command=deos.CMD_SYSTEM_PING, payload=b"\x12\x34\x56\x78")
         if result == 0:
@@ -87,7 +87,7 @@ class MockStm32:
             now = monotonic()
             if self.next_sample is not None and now >= self.next_sample:
                 self.send(source=deos.NODE_IMU, message_class=deos.CLASS_STATUS,
-                          service=deos.SERVICE_SENSORS, command=IMU_KEY[1],
+                          service=deos.SERVICE_IMU, command=IMU_KEY[1],
                           payload=struct.pack("<9h", 100, 50, 981, 0, 0, -100, 0, 0, 0))
                 self.next_sample = now + self.interval
             self.socket.settimeout(max(0.001, self.next_sample - monotonic())

@@ -8,7 +8,7 @@ C++17 tabanlı, yüksek performanslı **ROS 2 (Eclipse CycloneDDS)** ve **DEOS G
 
 Bu paket, Raspberry Pi 5 (veya x86 IPC) üzerinde çalışan Autoware/DEOS otonom sürüş yığını ile araç üzerindeki merkezi mikrodenetleyici (**Main STM32 / VCU**) ve CAN-FD aktüatörleri (Traction, Steering, Brake, BMS, IMU) arasındaki çift yönlü veri akışını ve protokol çevrimini yönetir.
 
-Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimliği ve **`0x12` (DEOS Protocol v1.2, 9-Bayt Universal Header)** çerçeve formatıyla çalışır.
+Köprü, DEOS ağı üzerinde **`0x03` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimliği ve **`0x20` (DEOS Protocol v2.0, 9-Bayt Universal Header)** çerçeve formatıyla çalışır.
 
 ```text
 ┌────────────────────────────────────────────────────────┐
@@ -19,8 +19,8 @@ Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimli
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │             AĞ KÖPRÜSÜ (deos_ros_bridge)               │
-│  - Ham /cmd_vel -> DEOS_SERVICE_MOTION (0x09) CMD_VEL  │
-│    (0.001 m/s & 0.001 rad/s, 4B CAN_BROADCAST 0xFE)    │
+│  - Ham /cmd_vel -> DEOS_SERVICE_MOTION (0x04) CMD_VEL  │
+│    (SETPOINT, 0.001 m/s & rad/s, CAN_BROADCAST 0xFE)   │
 │  - STM32 IMU Kuaterniyon & ECU Twist Telemetrisi       │
 │  - VCU Heartbeat -> motion_enable & autonomy_enable    │
 │  - Tekrarlı E-Stop + Brake ECU Koruması (200 ms)       │
@@ -44,7 +44,7 @@ Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimli
 * **Protokol:** Bağlantısız UDP soketi (`SOCK_DGRAM`, `SO_BINDTODEVICE: eth0`, çoklu paket kuyruk boşaltmalı `poll`)
 * **Hedef STM32 Adresi:** `192.168.1.10:5001` (Pi statik IP: `192.168.1.20/24`)
 * **Çift Yönlü Heartbeat & Otomatik IMU Aboneliği:** Köprü her `500 ms`'de bir `DEOS_CMD_SYSTEM_HEARTBEAT` yollar ve IMU aboneliği onaylanana veya bağlantı kopup geri gelene kadar `DEOS_CMD_SYSTEM_SUBSCRIBE` isteğini otomatik yeniler.
-* **UDP Tel Çerçevesi:** `[1 Bayt Uzunluk] + [9 Bayt Universal Header (v1.2 / 0x12)] + [0..60 Bayt Payload]` (Little-Endian).
+* **UDP Tel Çerçevesi:** `[1 Bayt Uzunluk] + [9 Bayt Universal Header (v2.0 / 0x20)] + [0..60 Bayt Payload]` (Little-Endian).
 
 ---
 
@@ -53,7 +53,7 @@ Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimli
 ### Abonelikler (ROS 2 $\rightarrow$ STM32, QoS: `RELIABLE`)
 | Topic | Mesaj Tipi | Açıklama |
 | :--- | :--- | :--- |
-| `/deos/control/cmd_vel` | `geometry_msgs/msg/Twist` | REP-103 doğrusal hız ($v$, m/s) ve açısal hız ($\omega$, rad/s; $+$ = Sol); kinematik dönüşüm yapılmadan `DEOS_SERVICE_MOTION (0x09) / CMD_VEL (0x01)` ile `0.001` sabit nokta hassasiyetinde `CAN_BROADCAST (0xFE)` olarak iletilir. |
+| `/deos/control/cmd_vel` | `geometry_msgs/msg/Twist` | REP-103 doğrusal hız ($v$, m/s) ve açısal hız ($\omega$, rad/s; $+$ = Sol); kinematik dönüşüm yapılmadan `DEOS_CLASS_SETPOINT` + `DEOS_SERVICE_MOTION (0x04) / CMD_VEL (0x01)` ile `0.001` sabit nokta hassasiyetinde `CAN_BROADCAST (0xFE)` olarak iletilir. |
 | `/deos/safety/emergency_stop` | `std_msgs/msg/Bool` | Kontrol kapısından gelen acil durdurma (`True` -> hız=0 + `%100` Brake ECU). |
 | `/deos/failsafe/out/emergency_stop` | `std_msgs/msg/Bool` | Sistem sağlık denetçisinden gelen acil durdurma mandalı. |
 | `/deos/hardware/set_state` | `std_msgs/msg/UInt8` | VCU durum geçiş komutu (`1: STANDBY`, `2: READY`, `3: ACTIVE`, `5: SAFE`). |

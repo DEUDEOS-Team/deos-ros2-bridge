@@ -48,15 +48,22 @@ void run_mock_stm32() {
 
         if (n == 1 + DEOS_UNIVERSAL_HEADER_SIZE + 4) {
             auto* hdr = buffer + 1;
-            if (hdr[DEOS_UF_CMD_OFFSET] == DEOS_CMD_SYSTEM_PING) {
-                // Transform to PONG & swap src/dst
-                hdr[DEOS_UF_CMD_OFFSET] = DEOS_CMD_SYSTEM_PONG;
-                uint8_t tmp = hdr[DEOS_UF_SRC_OFFSET];
-                hdr[DEOS_UF_SRC_OFFSET] = hdr[DEOS_UF_DEST_OFFSET];
-                hdr[DEOS_UF_DEST_OFFSET] = tmp;
+            if (hdr[DEOS_UF_CLASS_OFFSET] == DEOS_CLASS_REQUEST &&
+                hdr[DEOS_UF_CMD_OFFSET] == DEOS_CMD_SYSTEM_PING) {
+                // Transform to Pattern A v2.0 PING RESPONSE (5 B: [result, ping_id]) & swap src/dst
+                uint8_t resp[1 + DEOS_UNIVERSAL_HEADER_SIZE + 5];
+                resp[0] = DEOS_UNIVERSAL_HEADER_SIZE + 5;
+                std::memcpy(resp + 1, hdr, DEOS_UNIVERSAL_HEADER_SIZE);
+                auto* rhdr = resp + 1;
+                rhdr[DEOS_UF_CLASS_OFFSET] = DEOS_CLASS_RESPONSE;
+                rhdr[DEOS_UF_SRC_OFFSET] = hdr[DEOS_UF_DEST_OFFSET];
+                rhdr[DEOS_UF_DEST_OFFSET] = hdr[DEOS_UF_SRC_OFFSET];
+                rhdr[DEOS_UF_LEN_OFFSET] = 5;
+                rhdr[DEOS_UF_PAYLOAD_OFFSET] = DEOS_RESULT_SUCCESS;
+                std::memcpy(rhdr + DEOS_UF_PAYLOAD_OFFSET + 1, hdr + DEOS_UF_PAYLOAD_OFFSET, 4);
 
                 // Send back immediately
-                sendto(fd, buffer, n, 0, (struct sockaddr*)&client_addr, client_len);
+                sendto(fd, resp, sizeof(resp), 0, (struct sockaddr*)&client_addr, client_len);
             }
         }
     }
@@ -103,7 +110,7 @@ int main() {
         auto* hdr = tx_buf + 1;
         hdr[DEOS_UF_LEN_OFFSET] = 4;
         hdr[DEOS_UF_PRIO_OFFSET] = DEOS_PRIO_NETWORK;
-        hdr[DEOS_UF_CLASS_OFFSET] = DEOS_CLASS_NETWORK;
+        hdr[DEOS_UF_CLASS_OFFSET] = DEOS_CLASS_REQUEST;
         hdr[DEOS_UF_SERVICE_OFFSET] = DEOS_SERVICE_SYSTEM;
         hdr[DEOS_UF_DEST_OFFSET] = DEOS_NODE_MAIN_STM32;
         hdr[DEOS_UF_SRC_OFFSET] = DEOS_NODE_ROS_BRIDGE;
@@ -127,7 +134,7 @@ int main() {
         auto* hdr = tx_buf + 1;
         hdr[DEOS_UF_LEN_OFFSET] = 4;
         hdr[DEOS_UF_PRIO_OFFSET] = DEOS_PRIO_NETWORK;
-        hdr[DEOS_UF_CLASS_OFFSET] = DEOS_CLASS_NETWORK;
+        hdr[DEOS_UF_CLASS_OFFSET] = DEOS_CLASS_REQUEST;
         hdr[DEOS_UF_SERVICE_OFFSET] = DEOS_SERVICE_SYSTEM;
         hdr[DEOS_UF_DEST_OFFSET] = DEOS_NODE_MAIN_STM32;
         hdr[DEOS_UF_SRC_OFFSET] = DEOS_NODE_ROS_BRIDGE;
@@ -146,10 +153,12 @@ int main() {
         ssize_t received = recvfrom(client_fd, rx_buf, sizeof(rx_buf), 0, NULL, NULL);
         auto t_end = Clock::now();
 
-        if (received == sizeof(tx_buf)) {
+        if (received == static_cast<ssize_t>(1 + DEOS_UNIVERSAL_HEADER_SIZE + 5)) {
             const auto* rx_hdr = rx_buf + 1;
-            if (rx_hdr[DEOS_UF_CMD_OFFSET] == DEOS_CMD_SYSTEM_PONG) {
-                const auto rx_ping_id = deos_get_u32_le(rx_hdr + DEOS_UF_PAYLOAD_OFFSET);
+            if (rx_hdr[DEOS_UF_CLASS_OFFSET] == DEOS_CLASS_RESPONSE &&
+                rx_hdr[DEOS_UF_CMD_OFFSET] == DEOS_CMD_SYSTEM_PING &&
+                rx_hdr[DEOS_UF_PAYLOAD_OFFSET] == DEOS_RESULT_SUCCESS) {
+                const auto rx_ping_id = deos_get_u32_le(rx_hdr + DEOS_UF_PAYLOAD_OFFSET + 1);
                 if (rx_ping_id == ping_id) {
                     double latency_us = std::chrono::duration<double, std::micro>(t_end - t_start).count();
                     latencies_us.push_back(latency_us);

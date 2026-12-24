@@ -16,8 +16,8 @@
       # ------------------------------------------------------------------------
       # 1. Hareket & Acil Duruş Parametreleri (Saf Passthrough — Kinematik Yok)
       #    /cmd_vel linear.x (0.001 m/s) ve angular.z (0.001 rad/s) doğrudan
-      #    DEOS_SERVICE_MOTION (0x09) / DEOS_CMD_MOTION_CMD_VEL (0x01) ile
-      #    DEOS_NODE_CAN_BROADCAST (0xFE) üzerinden iletilir.
+      #    DEOS_SERVICE_MOTION (0x04) / DEOS_CMD_MOTION_CMD_VEL (0x01)
+      #    (DEOS_CLASS_SETPOINT) ile DEOS_NODE_CAN_BROADCAST (0xFE) üzerinden iletilir.
       # ------------------------------------------------------------------------
       emergency_decel_mps2: 3.00       # Acil duruş / E-Stop fren yavaşlama ivmesi (m/s^2)
 
@@ -49,9 +49,9 @@
       override_motion_enable: -1       # -1: VCU durumunu kullan | 0: Zorla Pasif | 1: Zorla Aktif (masaüstü test)
 
       # ------------------------------------------------------------------------
-      # 4. DEOS Protokolü (v1.2 / 0x12 Universal Header) ve STM32 IMU
+      # 4. DEOS Protokolü (v2.0 / 0x20 Universal Header) ve STM32 IMU
       # ------------------------------------------------------------------------
-      node_id: 4                       # 0x04: DEOS_NODE_ROS_BRIDGE
+      node_id: 3                       # 0x03: DEOS_NODE_ROS_BRIDGE
       imu_interval_ms: 20              # STM32 IMU örnekleme aralığı (20 ms = 50 Hz, EKF uyumlu)
 
       # ------------------------------------------------------------------------

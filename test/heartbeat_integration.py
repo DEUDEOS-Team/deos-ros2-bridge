@@ -35,7 +35,8 @@ def peer():
                 except BlockingIOError: break
         return frames
     def hb(frames):
-        return [f for f in frames if f[1]==3 and f[2]==4 and f[5:8]==bytes([7,0,7])]
+        # v2.0: dst=MAIN_STM32(1), src=ROS_BRIDGE(3), class=STATUS(3), svc=SYSTEM(0), cmd=HEARTBEAT(4)
+        return [f for f in frames if f[1]==1 and f[2]==3 and f[5:8]==bytes([3,0,4])]
     assert client.wait_for_services(timeout_sec=15)
     deadline=time.monotonic()+15
     while best.get_subscription_count()<1 or reliable.get_subscription_count()<1:
@@ -43,7 +44,8 @@ def peer():
         collect(.05)
     frames=collect(.8)
     assert not hb(frames),'Generated heartbeat without autonomy input'
-    assert any(f[5:8]==bytes([4,0,10]) for f in frames),'IMU retry timer stopped'
+    # v2.0: class=REQUEST(4), svc=SYSTEM(0), cmd=SUBSCRIBE(6)
+    assert any(f[5:8]==bytes([4,0,6]) for f in frames),'IMU retry timer stopped'
     print('PASS no timer-generated heartbeat; IMU subscription timer continues',flush=True)
     for label,publisher in [('BEST_EFFORT',best),('RELIABLE',reliable)]:
         collect(.1)

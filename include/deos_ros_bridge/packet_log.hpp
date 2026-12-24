@@ -18,7 +18,7 @@ inline int parse_packet_log_mode(const std::string& mode) {
 inline bool should_log_packet(int mode, const deos_header_t& header) {
     if (mode == 0) return false;
     const bool imu = header.message_class == DEOS_CLASS_STATUS &&
-        header.service == DEOS_SERVICE_SENSORS && header.command == DEOS_CMD_SENSOR_IMU_DATA;
+        header.service == DEOS_SERVICE_IMU;
     const bool heartbeat = header.service == DEOS_SERVICE_SYSTEM &&
         header.command == DEOS_CMD_SYSTEM_HEARTBEAT;
     return mode == 2 || (!imu && !heartbeat);
@@ -40,11 +40,16 @@ inline std::string format_packet_log(const char* direction, const deos_header_t&
         out << std::hex << std::setw(2) << unsigned(payload[i]);
     }
     if (!length) out << '-';
-    if (h.service == DEOS_SERVICE_SYSTEM && length == 4 &&
-        (h.command == DEOS_CMD_SYSTEM_PING || h.command == DEOS_CMD_SYSTEM_PONG)) {
-        const uint32_t id = uint32_t(payload[0]) | (uint32_t(payload[1]) << 8) |
-                            (uint32_t(payload[2]) << 16) | (uint32_t(payload[3]) << 24);
-        out << " id=" << std::dec << id;
+    if (h.service == DEOS_SERVICE_SYSTEM && h.command == DEOS_CMD_SYSTEM_PING) {
+        if (h.message_class == DEOS_CLASS_REQUEST && length == 4) {
+            const uint32_t id = uint32_t(payload[0]) | (uint32_t(payload[1]) << 8) |
+                                (uint32_t(payload[2]) << 16) | (uint32_t(payload[3]) << 24);
+            out << " id=" << std::dec << id;
+        } else if (h.message_class == DEOS_CLASS_RESPONSE && length == 5) {
+            const uint32_t id = uint32_t(payload[1]) | (uint32_t(payload[2]) << 8) |
+                                (uint32_t(payload[3]) << 16) | (uint32_t(payload[4]) << 24);
+            out << " result=" << std::dec << unsigned(payload[0]) << " id=" << id;
+        }
     }
     return out.str();
 }

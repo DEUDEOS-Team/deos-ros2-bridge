@@ -157,7 +157,7 @@ void DeosRosBridge::init_node()
 
     const auto node_id = this->get_parameter("node_id").as_int();
     if (node_id != DEOS_NODE_ROS_BRIDGE) {
-        throw std::invalid_argument("node_id must match the firmware ROS bridge route (4)");
+        throw std::invalid_argument("node_id must match the firmware ROS bridge route (3)");
     }
     imu_frame_id_ = this->get_parameter("imu_frame_id").as_string();
     base_frame_id_ = this->get_parameter("base_frame_id").as_string();
@@ -384,7 +384,7 @@ void DeosRosBridge::send_stm32_heartbeat()
 {
     deos_heartbeat_payload hb{};
     hb.current_state = kVcuStateActive;
-    if (!codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK,
+    if (!codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_STATUS,
                             DEOS_SERVICE_SYSTEM, DEOS_NODE_MAIN_STM32,
                             DEOS_CMD_SYSTEM_HEARTBEAT, &hb, sizeof(hb))) {
         RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
@@ -441,25 +441,30 @@ void DeosRosBridge::heartbeat_tick()
 
 void DeosRosBridge::init_handlers()
 {
-    // 1. PING / PONG Handlers
-    dispatcher_->register_handler(DEOS_CLASS_NETWORK, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_PING,
+    // 1. PING Request / Response Handlers (v2.0 Pattern A)
+    dispatcher_->register_handler(DEOS_CLASS_REQUEST, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_PING,
         [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
-            if (header.message_class == DEOS_CLASS_NETWORK &&
+            if (header.message_class == DEOS_CLASS_REQUEST &&
                 header.destination == codec_->source_node_id() &&
                 len == sizeof(uint32_t)) {
-                codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK, DEOS_SERVICE_SYSTEM,
-                                   header.source, DEOS_CMD_SYSTEM_PONG,
-                                   payload, sizeof(uint32_t));
+                uint8_t resp[1 + sizeof(uint32_t)]{};
+                resp[0] = DEOS_RESULT_SUCCESS;
+                std::memcpy(&resp[1], payload, sizeof(uint32_t));
+                codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_RESPONSE, DEOS_SERVICE_SYSTEM,
+                                   header.source, DEOS_CMD_SYSTEM_PING,
+                                   resp, sizeof(resp));
             }
         });
 
-    dispatcher_->register_handler(DEOS_CLASS_NETWORK, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_PONG,
+    dispatcher_->register_handler(DEOS_CLASS_RESPONSE, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_PING,
         [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
             if (header.destination != codec_->source_node_id() ||
-                header.source != DEOS_NODE_MAIN_STM32 || len != sizeof(uint32_t)) {
+                header.source != DEOS_NODE_MAIN_STM32 ||
+                len != (1 + sizeof(uint32_t)) ||
+                payload[0] != DEOS_RESULT_SUCCESS) {
                 return;
             }
-            const auto id = deos_get_u32_le(payload);
+            const auto id = deos_get_u32_le(payload + 1);
             {
                 std::lock_guard<std::mutex> lock(ping_mutex_);
                 if (pending_ping_ != id || std::chrono::steady_clock::now() > ping_deadline_) {
@@ -480,7 +485,7 @@ void DeosRosBridge::init_handlers()
             }
             const auto expected_length = payload[0] == DEOS_RESULT_SUCCESS
                 ? 1 + sizeof(deos_lighting_status_payload) : 1;
-            if (len != expected_length) {
+            if (len != expected_length && len != 1) {
                 return;
             }
             std_msgs::msg::UInt8MultiArray response;
@@ -488,10 +493,8 @@ void DeosRosBridge::init_handlers()
             response.data.insert(response.data.end(), payload, payload + len);
             lighting_response_pub_->publish(response);
         };
-    for (const auto command : {DEOS_CMD_LIGHTING_TURN_ON, DEOS_CMD_LIGHTING_TURN_OFF}) {
-        dispatcher_->register_handler(DEOS_CLASS_RESPONSE, DEOS_SERVICE_LIGHTING, command,
-                                      publish_lighting_response);
-    }
+    dispatcher_->register_handler(DEOS_CLASS_RESPONSE, DEOS_SERVICE_LIGHTING,
+                                  DEOS_CMD_LIGHTING_SET_LIGHT, publish_lighting_response);
 
     dispatcher_->register_handler(DEOS_CLASS_RESPONSE, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_SUBSCRIBE,
         [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
@@ -512,7 +515,7 @@ void DeosRosBridge::init_handlers()
         });
 
     // 2. Heartbeat Telemetry Handler (Drives VCU state + motion_enable / autonomy_enable)
-    dispatcher_->register_handler(DEOS_CLASS_NETWORK, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT,
+    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT,
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len >= sizeof(deos_heartbeat_payload)) {
                 const auto* hb = reinterpret_cast<const deos_heartbeat_payload*>(payload);
@@ -540,19 +543,19 @@ void DeosRosBridge::init_handlers()
         });
 
     // 3. IMU Telemetry Handler (Complementary Roll/Pitch + Continuous Gyro-Z Yaw Quaternion)
-    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_SENSORS, DEOS_CMD_SENSOR_IMU_DATA,
+    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_IMU, DEOS_CMD_IMU_ALL_DATA,
         [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
             if (header.message_class == DEOS_CLASS_STATUS &&
                 header.source == DEOS_NODE_IMU && header.destination == codec_->source_node_id() &&
-                len == sizeof(deos_sensor_imu_payload)) {
-                const double ax = deos_get_i16_le(payload + offsetof(deos_sensor_imu_payload, accel_x)) * 0.01;
-                const double ay = deos_get_i16_le(payload + offsetof(deos_sensor_imu_payload, accel_y)) * 0.01;
-                const double az = deos_get_i16_le(payload + offsetof(deos_sensor_imu_payload, accel_z)) * 0.01;
+                len == sizeof(deos_imu_all_data_payload)) {
+                const double ax = deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, accel_x)) * 0.01;
+                const double ay = deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, accel_y)) * 0.01;
+                const double az = deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, accel_z)) * 0.01;
 
                 constexpr double DEG_TO_RAD = M_PI / 180.0;
-                const double gx = (deos_get_i16_le(payload + offsetof(deos_sensor_imu_payload, gyro_x)) * 0.01) * DEG_TO_RAD;
-                const double gy = (deos_get_i16_le(payload + offsetof(deos_sensor_imu_payload, gyro_y)) * 0.01) * DEG_TO_RAD;
-                const double gz = (deos_get_i16_le(payload + offsetof(deos_sensor_imu_payload, gyro_z)) * 0.01) * DEG_TO_RAD;
+                const double gx = (deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, gyro_x)) * 0.01) * DEG_TO_RAD;
+                const double gy = (deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, gyro_y)) * 0.01) * DEG_TO_RAD;
+                const double gz = (deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, gyro_z)) * 0.01) * DEG_TO_RAD;
 
                 double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
                 {
@@ -636,10 +639,10 @@ void DeosRosBridge::init_handlers()
         });
 
     // 4. Traction Telemetry Handler (Publishes signed speed + TwistWithCovarianceStamped for EKF)
-    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_GET_STATUS,
+    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_STATUS,
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len == sizeof(deos_traction_status_payload)) {
-                const int16_t raw_speed_mm_s = deos_get_i16_le(payload);
+                const int16_t raw_speed_mm_s = deos_get_i16_le(payload + offsetof(deos_traction_status_payload, current_speed));
                 const float speed_ms = static_cast<float>(raw_speed_mm_s) * 0.001f;
                 latest_speed_mps_.store(speed_ms, std::memory_order_release);
 
@@ -652,11 +655,11 @@ void DeosRosBridge::init_handlers()
         });
 
     // 5. Steering Telemetry Handler (Publishes reported wheel angle in rad + measured yaw rate)
-    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_GET_STATUS,
+    dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_STATUS,
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len == sizeof(deos_steering_status_payload)) {
-                const int16_t raw_angle_cdeg = deos_get_i16_le(payload);
-                const int16_t raw_yaw_cdeg_s = deos_get_i16_le(payload + 6);
+                const int16_t raw_angle_cdeg = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, current_angle));
+                const int16_t raw_yaw_cdeg_s = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, yaw_rate));
                 const auto wheel_rad = static_cast<float>((static_cast<double>(raw_angle_cdeg) * 0.01) * (M_PI / 180.0));
                 const auto yaw_rad_s = static_cast<float>((static_cast<double>(raw_yaw_cdeg_s) * 0.01) * (M_PI / 180.0));
                 latest_yaw_rate_rad_s_.store(yaw_rad_s, std::memory_order_release);
@@ -671,13 +674,14 @@ void DeosRosBridge::init_handlers()
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_BMS, DEOS_CMD_BMS_STATUS,
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len >= sizeof(deos_bms_status_payload)) {
-                const auto* bms_st = reinterpret_cast<const deos_bms_status_payload*>(payload);
+                const uint16_t pack_voltage = deos_get_u16_le(payload + offsetof(deos_bms_status_payload, pack_voltage));
+                const uint16_t soc = deos_get_u16_le(payload + offsetof(deos_bms_status_payload, state_of_charge));
                 auto volt_msg = std::make_unique<std_msgs::msg::Float32>();
-                volt_msg->data = static_cast<float>(bms_st->pack_voltage) * 0.01f;
+                volt_msg->data = static_cast<float>(pack_voltage) * 0.01f;
                 bms_voltage_pub_->publish(std::move(volt_msg));
 
                 auto soc_msg = std::make_unique<std_msgs::msg::Float32>();
-                soc_msg->data = static_cast<float>(bms_st->state_of_charge) * 0.01f;
+                soc_msg->data = static_cast<float>(soc) * 0.01f;
                 bms_soc_pub_->publish(std::move(soc_msg));
             }
         });
@@ -785,8 +789,8 @@ void DeosRosBridge::cmd_vel_callback(const geometry_msgs::msg::Twist::SharedPtr 
                 uint8_t brake_release[sizeof(deos_motion_brake_payload)]{};
                 deos_put_u16_le(&brake_release[0], 0u);
                 deos_put_i16_le(&brake_release[2], 0);
-                (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                                         DEOS_SERVICE_MOTION, DEOS_NODE_BRAKE, DEOS_CMD_MOTION_SET_BRAKE,
+                (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_SETPOINT,
+                                         DEOS_SERVICE_MOTION, DEOS_NODE_BRAKE, DEOS_CMD_MOTION_BRAKE,
                                          brake_release, sizeof(brake_release));
             }
             brake_engaged_ = false;
@@ -800,7 +804,7 @@ void DeosRosBridge::cmd_vel_callback(const geometry_msgs::msg::Twist::SharedPtr 
     const long raw_wz = std::lround(msg->angular.z * 1000.0);
     deos_put_i16_le(&cmd_vel_pl[0], static_cast<int16_t>(std::clamp(raw_vx, -32768L, 32767L)));
     deos_put_i16_le(&cmd_vel_pl[2], static_cast<int16_t>(std::clamp(raw_wz, -32768L, 32767L)));
-    (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
+    (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_SETPOINT,
                              DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
                              DEOS_CMD_MOTION_CMD_VEL, cmd_vel_pl, sizeof(cmd_vel_pl));
 }
@@ -842,9 +846,9 @@ void DeosRosBridge::set_state_callback(const std_msgs::msg::UInt8::SharedPtr msg
 {
     const uint8_t pl = msg->data;
     codec_->send_frame(*transport_, DEOS_PRIO_CONTROL, DEOS_CLASS_COMMAND, DEOS_SERVICE_SYSTEM,
-                       DEOS_NODE_MAIN_STM32, DEOS_CMD_SYSTEM_SET_STATE,
+                       DEOS_NODE_MAIN_STM32, DEOS_CMD_SYSTEM_STATE,
                        &pl, sizeof(pl));
-    RCLCPP_INFO(this->get_logger(), "Sent SET_STATE command: 0x%02X to Main STM32", msg->data);
+    RCLCPP_INFO(this->get_logger(), "Sent STATE command: 0x%02X to Main STM32", msg->data);
 }
 
 void DeosRosBridge::set_light_state(uint8_t light_id, bool enable, bool force_send)
@@ -858,11 +862,12 @@ void DeosRosBridge::set_light_state(uint8_t light_id, bool enable, bool force_se
         last_light_state_[light_id] = enable;
     }
 
-    const uint8_t cmd = enable ? DEOS_CMD_LIGHTING_TURN_ON : DEOS_CMD_LIGHTING_TURN_OFF;
-    const uint8_t payload = light_id;
+    deos_lighting_set_payload payload{};
+    payload.light_id = light_id;
+    payload.state = enable ? 1u : 0u;
 
     codec_->send_frame(*transport_, DEOS_PRIO_CONTROL, DEOS_CLASS_COMMAND, DEOS_SERVICE_LIGHTING,
-                       DEOS_NODE_MAIN_STM32, cmd,
+                       DEOS_NODE_MAIN_STM32, DEOS_CMD_LIGHTING_SET_LIGHT,
                        &payload, sizeof(payload));
 }
 
@@ -878,8 +883,7 @@ void DeosRosBridge::signals_left_callback(const std_msgs::msg::Bool::SharedPtr m
 
 void DeosRosBridge::signals_hazard_callback(const std_msgs::msg::Bool::SharedPtr msg)
 {
-    set_light_state(DEOS_LIGHT_TURN_LEFT, msg->data);
-    set_light_state(DEOS_LIGHT_TURN_RIGHT, msg->data);
+    set_light_state(DEOS_LIGHT_HAZARD, msg->data);
 }
 
 void DeosRosBridge::lights_brake_callback(const std_msgs::msg::Bool::SharedPtr msg)
@@ -897,7 +901,7 @@ void DeosRosBridge::send_ping(uint32_t id)
     uint8_t payload[sizeof(id)];
     deos_put_u32_le(payload, id);
     std::lock_guard<std::mutex> lock(ping_mutex_);
-    if (codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_NETWORK, DEOS_SERVICE_SYSTEM,
+    if (codec_->send_frame(*transport_, DEOS_PRIO_NETWORK, DEOS_CLASS_REQUEST, DEOS_SERVICE_SYSTEM,
                            DEOS_NODE_MAIN_STM32, DEOS_CMD_SYSTEM_PING, payload, sizeof(payload))) {
         pending_ping_ = id;
         ping_deadline_ = std::chrono::steady_clock::now() + 5s;
@@ -911,7 +915,7 @@ void DeosRosBridge::command_emergency_stop()
     uint8_t stop_cmd_vel[sizeof(deos_motion_cmd_vel_payload)]{};
     deos_put_i16_le(&stop_cmd_vel[0], 0);
     deos_put_i16_le(&stop_cmd_vel[2], 0);
-    (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
+    (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_SETPOINT,
                              DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
                              DEOS_CMD_MOTION_CMD_VEL, stop_cmd_vel, sizeof(stop_cmd_vel));
 
@@ -920,8 +924,8 @@ void DeosRosBridge::command_emergency_stop()
         uint8_t brake_pl[sizeof(deos_motion_brake_payload)]{};
         deos_put_u16_le(&brake_pl[0], 10000u);  // 100.00 % brake demand on hard E-Stop
         deos_put_i16_le(&brake_pl[2], static_cast<int16_t>(decel_fixed));
-        (void)codec_->send_frame(*transport_, DEOS_PRIO_EMERGENCY, DEOS_CLASS_COMMAND,
-                                 DEOS_SERVICE_MOTION, DEOS_NODE_BRAKE, DEOS_CMD_MOTION_SET_BRAKE,
+        (void)codec_->send_frame(*transport_, DEOS_PRIO_EMERGENCY, DEOS_CLASS_SETPOINT,
+                                 DEOS_SERVICE_MOTION, DEOS_NODE_BRAKE, DEOS_CMD_MOTION_BRAKE,
                                  brake_pl, sizeof(brake_pl));
         std::lock_guard<std::mutex> lock(state_mutex_);
         brake_engaged_ = true;
