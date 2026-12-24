@@ -340,6 +340,7 @@ void DeosRosBridge::init_node()
     });
 
     send_imu_subscription();
+    send_vehicle_subscriptions();
 
     rx_thread_ = std::thread([this]() {
         while (running_.load(std::memory_order_acquire) && rclcpp::ok()) {
@@ -378,6 +379,32 @@ void DeosRosBridge::send_imu_subscription()
         RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
                              "Failed to send IMU subscription request");
     }
+}
+
+void DeosRosBridge::send_telemetry_subscription(uint8_t dest_node, uint8_t service,
+                                                uint8_t command, uint16_t interval_ms)
+{
+    deos_subscribe_req_payload req{};
+    req.target_service = service;
+    req.target_command = command;
+    req.interval_ms = interval_ms;
+    req.lease_ttl_s = 0u;
+    if (!codec_->send_frame(*transport_, DEOS_PRIO_SERVICE, DEOS_CLASS_REQUEST,
+                            DEOS_SERVICE_SYSTEM, dest_node,
+                            DEOS_CMD_SYSTEM_SUBSCRIBE,
+                            &req, static_cast<uint8_t>(sizeof(req)))) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                             "Failed to send subscription request (dst=0x%02X svc=0x%02X cmd=0x%02X)",
+                             dest_node, service, command);
+    }
+}
+
+void DeosRosBridge::send_vehicle_subscriptions()
+{
+    send_telemetry_subscription(DEOS_NODE_MAIN_STM32, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT, 250u);
+    send_telemetry_subscription(DEOS_NODE_TRACTION, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_STATUS, 50u);
+    send_telemetry_subscription(DEOS_NODE_STEERING, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_STATUS, 50u);
+    send_telemetry_subscription(DEOS_NODE_BMS_MAIN, DEOS_SERVICE_BMS, DEOS_CMD_BMS_STATUS, 500u);
 }
 
 void DeosRosBridge::send_stm32_heartbeat()
@@ -425,6 +452,7 @@ void DeosRosBridge::heartbeat_tick()
     if (!imu_sub_acknowledged_.load(std::memory_order_acquire) &&
         !imu_sub_rejected_.load(std::memory_order_acquire)) {
         send_imu_subscription();
+    send_vehicle_subscriptions();
     } else if (imu_sub_acknowledged_.load(std::memory_order_acquire)) {
         const auto now = std::chrono::steady_clock::now();
         std::chrono::steady_clock::time_point last_rx;
@@ -435,7 +463,37 @@ void DeosRosBridge::heartbeat_tick()
         if (last_rx.time_since_epoch().count() > 0 && (now - last_rx) > 3s) {
             imu_sub_acknowledged_.store(false, std::memory_order_release);
             send_imu_subscription();
+    send_vehicle_subscriptions();
         }
+    }
+    // 3. Re-request vehicle telemetry subscriptions if a node went silent or booted late
+    const auto now_sub = std::chrono::steady_clock::now();
+    bool need_vcu_hb = false;
+    bool need_traction = false;
+    bool need_steering = false;
+    bool need_bms = false;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        need_vcu_hb = (last_vcu_heartbeat_time_.time_since_epoch().count() == 0 ||
+                       (now_sub - last_vcu_heartbeat_time_) > 3s);
+        need_traction = (last_traction_rx_time_.time_since_epoch().count() == 0 ||
+                         (now_sub - last_traction_rx_time_) > 3s);
+        need_steering = (last_steering_rx_time_.time_since_epoch().count() == 0 ||
+                         (now_sub - last_steering_rx_time_) > 3s);
+        need_bms = (last_bms_rx_time_.time_since_epoch().count() == 0 ||
+                    (now_sub - last_bms_rx_time_) > 3s);
+    }
+    if (need_vcu_hb) {
+        send_telemetry_subscription(DEOS_NODE_MAIN_STM32, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT, 250u);
+    }
+    if (need_traction) {
+        send_telemetry_subscription(DEOS_NODE_TRACTION, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_STATUS, 50u);
+    }
+    if (need_steering) {
+        send_telemetry_subscription(DEOS_NODE_STEERING, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_STATUS, 50u);
+    }
+    if (need_bms) {
+        send_telemetry_subscription(DEOS_NODE_BMS_MAIN, DEOS_SERVICE_BMS, DEOS_CMD_BMS_STATUS, 500u);
     }
 }
 
@@ -516,7 +574,10 @@ void DeosRosBridge::init_handlers()
 
     // 2. Heartbeat Telemetry Handler (Drives VCU state + motion_enable / autonomy_enable)
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT,
-        [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
+        [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
+            if (header.source != DEOS_NODE_MAIN_STM32) {
+                return;
+            }
             if (len >= sizeof(deos_heartbeat_payload)) {
                 const auto* hb = reinterpret_cast<const deos_heartbeat_payload*>(payload);
                 bool state_changed = false;
@@ -644,6 +705,10 @@ void DeosRosBridge::init_handlers()
             if (len == sizeof(deos_traction_status_payload)) {
                 const int16_t raw_speed_mm_s = deos_get_i16_le(payload + offsetof(deos_traction_status_payload, current_speed));
                 const float speed_ms = static_cast<float>(raw_speed_mm_s) * 0.001f;
+                {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    last_traction_rx_time_ = std::chrono::steady_clock::now();
+                }
                 latest_speed_mps_.store(speed_ms, std::memory_order_release);
 
                 auto spd_msg = std::make_unique<std_msgs::msg::Float32>();
@@ -659,7 +724,11 @@ void DeosRosBridge::init_handlers()
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len == sizeof(deos_steering_status_payload)) {
                 const int16_t raw_angle_cdeg = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, current_angle));
-                const int16_t raw_yaw_cdeg_s = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, yaw_rate));
+                const int16_t raw_yaw_cdeg_s = deos_get_i16_le(payload + offsetof(deos_steering_status_payload, chassis_yaw_rate));
+                {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    last_steering_rx_time_ = std::chrono::steady_clock::now();
+                }
                 const auto wheel_rad = static_cast<float>((static_cast<double>(raw_angle_cdeg) * 0.01) * (M_PI / 180.0));
                 const auto yaw_rad_s = static_cast<float>((static_cast<double>(raw_yaw_cdeg_s) * 0.01) * (M_PI / 180.0));
                 latest_yaw_rate_rad_s_.store(yaw_rad_s, std::memory_order_release);
@@ -676,6 +745,10 @@ void DeosRosBridge::init_handlers()
             if (len >= sizeof(deos_bms_status_payload)) {
                 const uint16_t pack_voltage = deos_get_u16_le(payload + offsetof(deos_bms_status_payload, pack_voltage));
                 const uint16_t soc = deos_get_u16_le(payload + offsetof(deos_bms_status_payload, state_of_charge));
+                {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    last_bms_rx_time_ = std::chrono::steady_clock::now();
+                }
                 auto volt_msg = std::make_unique<std_msgs::msg::Float32>();
                 volt_msg->data = static_cast<float>(pack_voltage) * 0.01f;
                 bms_voltage_pub_->publish(std::move(volt_msg));

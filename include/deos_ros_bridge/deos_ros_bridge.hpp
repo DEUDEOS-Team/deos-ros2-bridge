@@ -131,6 +131,9 @@ private:
     std::atomic<bool> imu_sub_acknowledged_{false};
     std::atomic<bool> imu_sub_rejected_{false};
     std::chrono::steady_clock::time_point last_imu_rx_time_{};
+    std::chrono::steady_clock::time_point last_steering_rx_time_{};
+    std::chrono::steady_clock::time_point last_traction_rx_time_{};
+    std::chrono::steady_clock::time_point last_bms_rx_time_{};
 
     // IMU Orientation Estimator (gyro Z yaw + complementary roll/pitch)
     std::mutex imu_mutex_;
@@ -157,6 +160,9 @@ private:
     void command_emergency_stop();
     void update_estop_latch();
     void send_imu_subscription();
+    void send_telemetry_subscription(uint8_t dest_node, uint8_t service,
+                                     uint8_t command, uint16_t interval_ms);
+    void send_vehicle_subscriptions();
     void send_ping(uint32_t id);
     void log_packet(const char* direction, const deos_header_t& header,
                     const uint8_t* payload, uint8_t length, bool success = true);
