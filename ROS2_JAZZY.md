@@ -24,8 +24,7 @@ git submodule update --init vendor/deos_protocol
 
 - `udp_remote_ip`: STM32'nin IP adresi.
 - `udp_remote_port`: STM32'nin dinlediği UDP portu.
-- `wheelbase`: Ön ve arka aks arası mesafe, metre.
-- `max_steering_angle_rad`: Maksimum ön tekerlek açısı, radyan.
+- `udp_interface`: STM32'nin bağlı olduğu ağ arayüzü (örn. `eth0`).
 
 Bilgisayar ile STM32 arasında ağ erişimi bulunmalı. Diğer ROS 2 node'larıyla iletişim için `ROS_DOMAIN_ID` ve ağ ayarları uyumlu olmalı.
 

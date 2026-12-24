@@ -19,8 +19,9 @@ Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimli
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │             AĞ KÖPRÜSÜ (deos_ros_bridge)               │
-│  - REP-103 Ackermann Kinematiği (+ = Sol, ±34.4°)      │
-│  - STM32 IMU Kuaterniyon & Tekerlek Twist Hesabı       │
+│  - Ham /cmd_vel -> DEOS_SERVICE_MOTION (0x09) CMD_VEL  │
+│    (0.001 m/s & 0.001 rad/s, 4B CAN_BROADCAST 0xFE)    │
+│  - STM32 IMU Kuaterniyon & ECU Twist Telemetrisi       │
 │  - VCU Heartbeat -> motion_enable & autonomy_enable    │
 │  - Tekrarlı E-Stop + Brake ECU Koruması (200 ms)       │
 └───────────────────────────┬────────────────────────────┘
@@ -52,7 +53,7 @@ Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimli
 ### Abonelikler (ROS 2 $\rightarrow$ STM32, QoS: `RELIABLE`)
 | Topic | Mesaj Tipi | Açıklama |
 | :--- | :--- | :--- |
-| `/deos/control/cmd_vel` | `geometry_msgs/msg/Twist` | REP-103 doğrusal hız ($v$, m/s) ve açısal hız ($\omega$, rad/s; $+$ = Sol). |
+| `/deos/control/cmd_vel` | `geometry_msgs/msg/Twist` | REP-103 doğrusal hız ($v$, m/s) ve açısal hız ($\omega$, rad/s; $+$ = Sol); kinematik dönüşüm yapılmadan `DEOS_SERVICE_MOTION (0x09) / CMD_VEL (0x01)` ile `0.001` sabit nokta hassasiyetinde `CAN_BROADCAST (0xFE)` olarak iletilir. |
 | `/deos/safety/emergency_stop` | `std_msgs/msg/Bool` | Kontrol kapısından gelen acil durdurma (`True` -> hız=0 + `%100` Brake ECU). |
 | `/deos/failsafe/out/emergency_stop` | `std_msgs/msg/Bool` | Sistem sağlık denetçisinden gelen acil durdurma mandalı. |
 | `/deos/hardware/set_state` | `std_msgs/msg/UInt8` | VCU durum geçiş komutu (`1: STANDBY`, `2: READY`, `3: ACTIVE`, `5: SAFE`). |
@@ -69,9 +70,9 @@ Köprü, DEOS ağı üzerinde **`0x04` (`DEOS_NODE_ROS_BRIDGE`)** düğüm kimli
 | `/deos/hardware/motion_enable` | `std_msgs/msg/Bool` | 20 Hz; VCU `ACTIVE (3)` iken `true`, aksi halde veya timeout'ta `false`. |
 | `/deos/hardware/autonomy_enable` | `std_msgs/msg/Bool` | 20 Hz; VCU `READY (2)` veya `ACTIVE (3)` iken `true`. |
 | `/deos/sensors/imu/data` | `sensor_msgs/msg/Imu` | 50 Hz; ivme, jiroskop ve tümleşik Roll/Pitch/Yaw kuaterniyonu (`imu_link`). |
-| `/deos/vehicle/state/speed` | `std_msgs/msg/Float32` | Güncel araç hızı ($\text{m/s}$, geri viteste negatif). |
+| `/deos/vehicle/state/speed` | `std_msgs/msg/Float32` | Güncel araç hızı ($\text{m/s}$, işaretli `int16` @ `0.001 m/s`, geri yönde negatif). |
 | `/deos/vehicle/state/steering_angle` | `std_msgs/msg/Float32` | Güncel ön tekerlek açısı ($\text{rad}$, REP-103 $+$ = Sol). |
-| `/deos/vehicle/twist` | `geometry_msgs/msg/TwistWithCovarianceStamped` | EKF tünel içi dead-reckoning için tekerlek hızı + Ackermann yaw hızı (`base_link`). |
+| `/deos/vehicle/twist` | `geometry_msgs/msg/TwistWithCovarianceStamped` | EKF tünel içi dead-reckoning için Traction hızı + Steering ECU ölçülen şasi yaw hızı (`base_link`). |
 | `/deos/vehicle/state_machine/state` | `std_msgs/msg/UInt8` | STM32 VCU güncel durum makinesi kodu (`0..6`). |
 | `/deos/vehicle/bms/voltage` | `std_msgs/msg/Float32` | Batarya paket voltajı ($\text{V}$). |
 | `/deos/vehicle/bms/soc` | `std_msgs/msg/Float32` | Batarya doluluk oranı ($\%$). |

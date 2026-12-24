@@ -51,8 +51,9 @@ Main STM32'nin adresi `192.168.1.10` ve `params.yaml` içindeki
 `udp_remote_ip` değeri bu adresle eşleşmeli. `udp_remote_port: 5001` değeri
 hem Pi'nin yerel UDP portunu hem de STM32'nin hedef UDP portunu belirler.
 Main STM32 firmware'i uzak uç olarak `192.168.1.20` adresini ve UDP `5001`
-portunu kullanır. Araç için `wheelbase` ve `max_steering_angle_rad` değerlerini
-kontrol et.
+portunu kullanır. Bridge `/cmd_vel` komutlarını kinematik dönüşüm yapmadan
+`DEOS_SERVICE_MOTION (0x09) / CMD_VEL (0x01)` paketiyle (`0.001 m/s` ve
+`0.001 rad/s`) doğrudan CAN-FD yayın adresine (`0xFE`) iletir.
 
 Textual, Main STM32'nin `192.168.1.10:5000` adresine TCP ile bağlanır. Pi
 tarafında da kaynak port `5000` olacaksa Textual istemcisi TCP soketini

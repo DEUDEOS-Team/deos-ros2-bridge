@@ -14,7 +14,6 @@
 #include "deos_ros_bridge/deos_protocol.hpp"
 #include "deos_ros_bridge/transport_interface.hpp"
 #include "deos_ros_bridge/udp_transport.hpp"
-#include "deos_ros_bridge/kinematics.hpp"
 #include "deos_ros_bridge/safety_supervisor.hpp"
 #include "deos_ros_bridge/deos_codec.hpp"
 #include "deos_ros_bridge/message_dispatcher.hpp"
@@ -92,7 +91,6 @@ private:
 
     // Core Domain Objects
     std::shared_ptr<deos::ITransport> transport_;
-    std::unique_ptr<deos::AckermannKinematics> kinematics_;
     std::unique_ptr<deos::SafetySupervisor> safety_;
     std::unique_ptr<deos::DeosCodec> codec_;
     std::unique_ptr<deos::DeosMessageDispatcher> dispatcher_;
@@ -105,9 +103,7 @@ private:
     std::string base_frame_id_{"base_link"};
 
     // Control & Actuator Parameters
-    std::atomic<double> target_accel_mps2_{1.50};
     std::atomic<double> emergency_decel_mps2_{3.00};
-    std::atomic<double> steering_rate_deg_s_{90.0};
     std::atomic<int> imu_interval_ms_{20};
     std::atomic<int> vcu_heartbeat_timeout_ms_{1000};
     std::atomic<bool> require_autonomy_heartbeat_{true};
@@ -129,8 +125,6 @@ private:
     std::atomic<bool> safety_estop_flag_{false};
     std::atomic<bool> failsafe_estop_flag_{false};
 
-    std::optional<uint8_t> last_sent_gear_;
-    std::chrono::steady_clock::time_point last_gear_refresh_time_{};
     bool brake_engaged_{false};
     std::array<std::optional<bool>, 8> last_light_state_{};
 
@@ -146,9 +140,9 @@ private:
     std::chrono::steady_clock::time_point last_imu_sample_time_{};
     bool imu_time_initialized_{false};
 
-    // Wheel Twist Estimator State
+    // Vehicle Twist Telemetry State (measured directly from ECUs, no kinematics)
     std::atomic<float> latest_speed_mps_{0.0f};
-    std::atomic<float> latest_wheel_angle_rad_{0.0f};
+    std::atomic<float> latest_yaw_rate_rad_s_{0.0f};
 
     // Dynamic Parameter Reconfiguration Handle
     rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_callback_handle_;

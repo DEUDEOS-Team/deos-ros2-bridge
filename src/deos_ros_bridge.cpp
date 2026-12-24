@@ -14,9 +14,6 @@ namespace {
 
 constexpr uint8_t kVcuStateReady = 0x02;
 constexpr uint8_t kVcuStateActive = 0x03;
-constexpr uint8_t kDeosServiceBrake = 0x03;
-constexpr uint8_t kDeosNodeBrake = 0x12;
-constexpr uint8_t kDeosCmdBrakeSetTarget = 0x01;
 
 [[nodiscard]] std::string trim_root(std::string raw) {
     while (!raw.empty() && (raw.back() == '/' || raw.back() == ' ')) {
@@ -65,14 +62,7 @@ void DeosRosBridge::init_node()
         return use_deos_ns ? (root + deos_subpath) : standalone_path;
     };
 
-    this->declare_parameter<double>("wheelbase", 2.0);
-    this->declare_parameter<double>("max_steering_angle_rad", 0.60);
-    this->declare_parameter<double>("steering_sign", 1.0);          // +1.0: REP-103 (+ = Left), -1.0: (+ = Right)
-    this->declare_parameter<double>("steering_gear_ratio", 1.0);    // 1.0: front-wheel angle
-    this->declare_parameter<bool>("direct_steering_mode", false);
-    this->declare_parameter<double>("target_accel_mps2", 1.50);
     this->declare_parameter<double>("emergency_decel_mps2", 3.00);
-    this->declare_parameter<double>("steering_rate_deg_s", 90.0);
 
     packet_log_mode_.store(deos::parse_packet_log_mode(
         this->declare_parameter<std::string>("packet_log_mode", "off")));
@@ -141,15 +131,7 @@ void DeosRosBridge::init_node()
     const auto bms_soc_topic = this->declare_parameter<std::string>(
         "bms_soc_topic", topic_or("/vehicle/bms/soc", "/vehicle/bms/soc"));
 
-    const double wheelbase = this->get_parameter("wheelbase").as_double();
-    const double max_steering_angle = this->get_parameter("max_steering_angle_rad").as_double();
-    const double steering_sign = this->get_parameter("steering_sign").as_double();
-    const double steering_gear_ratio = this->get_parameter("steering_gear_ratio").as_double();
-    const bool direct_steering_mode = this->get_parameter("direct_steering_mode").as_bool();
-
-    target_accel_mps2_.store(std::max(0.1, this->get_parameter("target_accel_mps2").as_double()));
     emergency_decel_mps2_.store(std::max(0.5, this->get_parameter("emergency_decel_mps2").as_double()));
-    steering_rate_deg_s_.store(std::max(5.0, this->get_parameter("steering_rate_deg_s").as_double()));
 
     const std::string remote_ip = this->get_parameter("udp_remote_ip").as_string();
     const auto remote_port = this->get_parameter("udp_remote_port").as_int();
@@ -183,9 +165,6 @@ void DeosRosBridge::init_node()
     // -----------------------------------------------------------------
     // 2. Instantiate OOP Domain Components
     // -----------------------------------------------------------------
-    kinematics_ = std::make_unique<deos::AckermannKinematics>(
-        wheelbase, max_steering_angle, steering_sign, steering_gear_ratio, direct_steering_mode);
-
     deos::SafetyConfig safety_cfg;
     safety_cfg.cmd_vel_timeout = std::chrono::milliseconds(this->get_parameter("cmd_vel_timeout_ms").as_int());
     safety_cfg.autonomy_timeout = std::chrono::milliseconds(this->get_parameter("autonomy_timeout_ms").as_int());
@@ -216,39 +195,8 @@ void DeosRosBridge::init_node()
                         result.successful = false;
                         result.reason = error.what();
                     }
-                } else if (name == "wheelbase") {
-                    const double val = param.as_double();
-                    if (val > 0.1) {
-                        kinematics_->set_wheelbase(val);
-                    } else {
-                        result.successful = false;
-                        result.reason = "wheelbase must be > 0.1 m";
-                    }
-                } else if (name == "max_steering_angle_rad") {
-                    const double val = param.as_double();
-                    if (val > 0.05 && val < M_PI_2) {
-                        kinematics_->set_max_steering_angle_rad(val);
-                    } else {
-                        result.successful = false;
-                        result.reason = "max_steering_angle_rad must be between 0.05 and 1.57 rad";
-                    }
-                } else if (name == "steering_sign") {
-                    kinematics_->set_steering_sign(param.as_double());
-                } else if (name == "steering_gear_ratio") {
-                    if (param.as_double() > 0.05) {
-                        kinematics_->set_steering_gear_ratio(param.as_double());
-                    } else {
-                        result.successful = false;
-                        result.reason = "steering_gear_ratio must be > 0.05";
-                    }
-                } else if (name == "direct_steering_mode") {
-                    kinematics_->set_direct_steering_mode(param.as_bool());
-                } else if (name == "target_accel_mps2") {
-                    target_accel_mps2_.store(std::max(0.1, param.as_double()));
                 } else if (name == "emergency_decel_mps2") {
                     emergency_decel_mps2_.store(std::max(0.5, param.as_double()));
-                } else if (name == "steering_rate_deg_s") {
-                    steering_rate_deg_s_.store(std::max(5.0, param.as_double()));
                 } else if (name == "override_autonomy_enable") {
                     override_autonomy_enable_.store(static_cast<int>(param.as_int()));
                 } else if (name == "override_motion_enable") {
@@ -687,15 +635,12 @@ void DeosRosBridge::init_handlers()
             }
         });
 
-    // 4. Traction Telemetry Handler (Publishes speed + TwistWithCovarianceStamped for EKF)
+    // 4. Traction Telemetry Handler (Publishes signed speed + TwistWithCovarianceStamped for EKF)
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_GET_STATUS,
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len == sizeof(deos_traction_status_payload)) {
-                const auto* trac_st = reinterpret_cast<const deos_traction_status_payload*>(payload);
-                float speed_ms = static_cast<float>(trac_st->current_speed) * 0.01f;
-                if (trac_st->current_gear == DEOS_GEAR_REVERSE) {
-                    speed_ms = -speed_ms;
-                }
+                const int16_t raw_speed_mm_s = deos_get_i16_le(payload);
+                const float speed_ms = static_cast<float>(raw_speed_mm_s) * 0.001f;
                 latest_speed_mps_.store(speed_ms, std::memory_order_release);
 
                 auto spd_msg = std::make_unique<std_msgs::msg::Float32>();
@@ -706,16 +651,15 @@ void DeosRosBridge::init_handlers()
             }
         });
 
-    // 5. Steering Telemetry Handler (Converts actuator angle back to REP-103 front-wheel rad)
+    // 5. Steering Telemetry Handler (Publishes reported wheel angle in rad + measured yaw rate)
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_GET_STATUS,
         [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
             if (len == sizeof(deos_steering_status_payload)) {
-                const auto* steer_st = reinterpret_cast<const deos_steering_status_payload*>(payload);
-                const double raw_deg = static_cast<double>(steer_st->current_angle) * 0.01;
-                const double scale = kinematics_->steering_sign() * kinematics_->steering_gear_ratio();
-                const double wheel_deg = (std::abs(scale) > 1e-6) ? (raw_deg / scale) : raw_deg;
-                const auto wheel_rad = static_cast<float>(wheel_deg * (M_PI / 180.0));
-                latest_wheel_angle_rad_.store(wheel_rad, std::memory_order_release);
+                const int16_t raw_angle_cdeg = deos_get_i16_le(payload);
+                const int16_t raw_yaw_cdeg_s = deos_get_i16_le(payload + 6);
+                const auto wheel_rad = static_cast<float>((static_cast<double>(raw_angle_cdeg) * 0.01) * (M_PI / 180.0));
+                const auto yaw_rad_s = static_cast<float>((static_cast<double>(raw_yaw_cdeg_s) * 0.01) * (M_PI / 180.0));
+                latest_yaw_rate_rad_s_.store(yaw_rad_s, std::memory_order_release);
 
                 auto ang_msg = std::make_unique<std_msgs::msg::Float32>();
                 ang_msg->data = wheel_rad;
@@ -745,8 +689,7 @@ void DeosRosBridge::publish_vehicle_twist()
         return;
     }
     const double v = static_cast<double>(latest_speed_mps_.load(std::memory_order_acquire));
-    const double delta = static_cast<double>(latest_wheel_angle_rad_.load(std::memory_order_acquire));
-    const double yaw_rate = kinematics_->compute_yaw_rate(v, delta);
+    const double yaw_rate = static_cast<double>(latest_yaw_rate_rad_s_.load(std::memory_order_acquire));
 
     auto msg = std::make_unique<geometry_msgs::msg::TwistWithCovarianceStamped>();
     msg->header.stamp = this->now();
@@ -834,56 +777,32 @@ void DeosRosBridge::cmd_vel_callback(const geometry_msgs::msg::Twist::SharedPtr 
         return;  // Motion inhibited by safety supervisor or E-Stop latch
     }
 
-    const auto cmd = kinematics_->calculate(msg->linear.x, msg->angular.z);
-    const auto now = std::chrono::steady_clock::now();
-
-    // Release service brake when positive drive speed is commanded
+    // Release service brake when non-zero drive speed is commanded
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (brake_engaged_ && cmd.speed_mps > 0.02) {
+        if (brake_engaged_ && std::abs(msg->linear.x) > 0.02) {
             if (command_brake_on_estop_.load()) {
-                uint8_t brake_release[4]{};
-                deos_put_u16_le(brake_release, 0u);
-                deos_put_u16_le(brake_release + 2, 0u);
+                uint8_t brake_release[sizeof(deos_motion_brake_payload)]{};
+                deos_put_u16_le(&brake_release[0], 0u);
+                deos_put_i16_le(&brake_release[2], 0);
                 (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                                         kDeosServiceBrake, kDeosNodeBrake, kDeosCmdBrakeSetTarget,
+                                         DEOS_SERVICE_MOTION, DEOS_NODE_BRAKE, DEOS_CMD_MOTION_SET_BRAKE,
                                          brake_release, sizeof(brake_release));
             }
             brake_engaged_ = false;
         }
-
-        // 1. Send Gear Command only on transition or 1 Hz refresh (avoids 20-50 Hz CAN-FD flood)
-        if (!last_sent_gear_.has_value() || *last_sent_gear_ != cmd.gear ||
-            (now - last_gear_refresh_time_) >= 1s) {
-            deos_traction_gear_payload gear_pl{};
-            gear_pl.gear = cmd.gear;
-            (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                                     DEOS_SERVICE_TRACTION, DEOS_NODE_TRACTION,
-                                     DEOS_CMD_TRACTION_SET_GEAR, &gear_pl, sizeof(gear_pl));
-            last_sent_gear_ = cmd.gear;
-            last_gear_refresh_time_ = now;
-        }
     }
 
-    // 2. Send Traction Target Speed (0.01 m/s) with safe finite bounds clamping
-    deos_traction_target_payload trac_pl{};
-    const long raw_speed = std::lround(cmd.speed_mps * 100.0);
-    const long raw_accel = std::lround(target_accel_mps2_.load() * 100.0);
-    trac_pl.target_speed = static_cast<uint16_t>(std::clamp(raw_speed, 0L, 65535L));
-    trac_pl.target_accel = static_cast<int16_t>(std::clamp(raw_accel, 10L, 32767L));
+    // Pure passthrough: pack raw linear.x (0.001 m/s) and angular.z (0.001 rad/s)
+    // without any kinematic or unit conversion and broadcast on CAN-FD (0xFE).
+    uint8_t cmd_vel_pl[sizeof(deos_motion_cmd_vel_payload)]{};
+    const long raw_vx = std::lround(msg->linear.x * 1000.0);
+    const long raw_wz = std::lround(msg->angular.z * 1000.0);
+    deos_put_i16_le(&cmd_vel_pl[0], static_cast<int16_t>(std::clamp(raw_vx, -32768L, 32767L)));
+    deos_put_i16_le(&cmd_vel_pl[2], static_cast<int16_t>(std::clamp(raw_wz, -32768L, 32767L)));
     (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                             DEOS_SERVICE_TRACTION, DEOS_NODE_TRACTION,
-                             DEOS_CMD_TRACTION_SET_TARGET_SPEED, &trac_pl, sizeof(trac_pl));
-
-    // 3. Send Steering Target Angle (0.01 deg) with safe int16 clamping
-    deos_steering_target_payload steer_pl{};
-    const long raw_angle = std::lround(cmd.steering_angle_deg * 100.0);
-    const long raw_rate = std::lround(steering_rate_deg_s_.load() * 100.0);
-    steer_pl.target_angle = static_cast<int16_t>(std::clamp(raw_angle, -32768L, 32767L));
-    steer_pl.target_angular_velocity = static_cast<uint16_t>(std::clamp(raw_rate, 100L, 65535L));
-    (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                             DEOS_SERVICE_STEERING, DEOS_NODE_STEERING,
-                             DEOS_CMD_STEERING_SET_TARGET_ANGLE, &steer_pl, sizeof(steer_pl));
+                             DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
+                             DEOS_CMD_MOTION_CMD_VEL, cmd_vel_pl, sizeof(cmd_vel_pl));
 }
 
 void DeosRosBridge::autonomy_enable_callback(const std_msgs::msg::Bool::SharedPtr msg)
@@ -989,21 +908,20 @@ void DeosRosBridge::send_ping(uint32_t id)
 
 void DeosRosBridge::command_emergency_stop()
 {
-    const long decel_fixed = std::clamp(std::lround(emergency_decel_mps2_.load() * 100.0), 50L, 32767L);
-
-    deos_traction_target_payload stop_pl{};
-    stop_pl.target_speed = 0;
-    stop_pl.target_accel = static_cast<int16_t>(decel_fixed);
+    uint8_t stop_cmd_vel[sizeof(deos_motion_cmd_vel_payload)]{};
+    deos_put_i16_le(&stop_cmd_vel[0], 0);
+    deos_put_i16_le(&stop_cmd_vel[2], 0);
     (void)codec_->send_frame(*transport_, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                             DEOS_SERVICE_TRACTION, DEOS_NODE_TRACTION,
-                             DEOS_CMD_TRACTION_SET_TARGET_SPEED, &stop_pl, sizeof(stop_pl));
+                             DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
+                             DEOS_CMD_MOTION_CMD_VEL, stop_cmd_vel, sizeof(stop_cmd_vel));
 
     if (command_brake_on_estop_.load() && safety_->is_external_estop()) {
-        uint8_t brake_pl[4]{};
-        deos_put_u16_le(brake_pl, 10000u);  // 100.00 % brake demand on hard E-Stop
-        deos_put_u16_le(brake_pl + 2, static_cast<uint16_t>(decel_fixed));
+        const long decel_fixed = std::clamp(std::lround(emergency_decel_mps2_.load() * 100.0), 50L, 32767L);
+        uint8_t brake_pl[sizeof(deos_motion_brake_payload)]{};
+        deos_put_u16_le(&brake_pl[0], 10000u);  // 100.00 % brake demand on hard E-Stop
+        deos_put_i16_le(&brake_pl[2], static_cast<int16_t>(decel_fixed));
         (void)codec_->send_frame(*transport_, DEOS_PRIO_EMERGENCY, DEOS_CLASS_COMMAND,
-                                 kDeosServiceBrake, kDeosNodeBrake, kDeosCmdBrakeSetTarget,
+                                 DEOS_SERVICE_MOTION, DEOS_NODE_BRAKE, DEOS_CMD_MOTION_SET_BRAKE,
                                  brake_pl, sizeof(brake_pl));
         std::lock_guard<std::mutex> lock(state_mutex_);
         brake_engaged_ = true;

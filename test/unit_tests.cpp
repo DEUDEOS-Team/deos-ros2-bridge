@@ -8,7 +8,6 @@
 #include <chrono>
 
 #include "deos_ros_bridge/transport_interface.hpp"
-#include "deos_ros_bridge/kinematics.hpp"
 #include "deos_ros_bridge/safety_supervisor.hpp"
 #include "deos_ros_bridge/deos_codec.hpp"
 #include "deos_ros_bridge/message_dispatcher.hpp"
@@ -55,37 +54,42 @@ private:
 // =====================================================================
 // Tests
 // =====================================================================
-void test_kinematics() {
-    std::cout << "[TEST] Running AckermannKinematics tests... ";
-    deos::AckermannKinematics kin(2.0, 0.60, 1.0, 1.0, false);
+void test_motion_cmd_vel_passthrough() {
+    std::cout << "[TEST] Running DEOS_SERVICE_MOTION raw cmd_vel passthrough tests... ";
+    static_assert(sizeof(deos_motion_cmd_vel_payload) == 4, "CMD_VEL payload must be 4 bytes");
+    static_assert(sizeof(deos_motion_linear_vel_payload) == 4, "SET_LINEAR_VEL payload must be 4 bytes");
+    static_assert(sizeof(deos_motion_angular_vel_payload) == 2, "SET_ANGULAR_VEL payload must be 2 bytes");
+    static_assert(sizeof(deos_motion_steering_angle_payload) == 4, "SET_STEERING_ANGLE payload must be 4 bytes");
+    static_assert(sizeof(deos_motion_brake_payload) == 4, "SET_BRAKE payload must be 4 bytes");
 
-    // Forward drive
-    auto cmd1 = kin.calculate(2.0, 0.0);
-    assert(cmd1.gear == DEOS_GEAR_DRIVE);
-    assert(cmd1.speed_mps == 2.0);
-    assert(std::abs(cmd1.steering_angle_rad) < 1e-4);
+    auto to_milli_i16 = [](double val) -> int16_t {
+        if (!std::isfinite(val)) return 0;
+        const double scaled = std::round(val * 1000.0);
+        if (scaled > 32767.0) return 32767;
+        if (scaled < -32768.0) return -32768;
+        return static_cast<int16_t>(scaled);
+    };
 
-    // Reverse drive
-    auto cmd2 = kin.calculate(-1.5, 0.0);
-    assert(cmd2.gear == DEOS_GEAR_REVERSE);
-    assert(cmd2.speed_mps == 1.5);
+    // Forward + left turn (3-decimal fixed-point, zero kinematic conversion)
+    deos_motion_cmd_vel_payload fwd{to_milli_i16(2.345), to_milli_i16(0.612)};
+    assert(fwd.linear_x == 2345);
+    assert(fwd.angular_z == 612);
 
-    // Stationary turning (clamped to 0.60 rad, proportional below 0.60 rad)
-    auto cmd3 = kin.calculate(0.0, 1.0);
-    assert(std::abs(cmd3.steering_angle_rad - 0.60) < 1e-6);
-    auto cmd3_gentle = kin.calculate(0.0, 0.25);
-    assert(std::abs(cmd3_gentle.steering_angle_rad - 0.25) < 1e-6);
+    // Reverse + right turn (signed negative values, no SET_GEAR needed)
+    deos_motion_cmd_vel_payload rev{to_milli_i16(-1.500), to_milli_i16(-0.425)};
+    assert(rev.linear_x == -1500);
+    assert(rev.angular_z == -425);
 
-    // Inverse-forward Ackermann consistency (zero low-speed saturation)
-    const double target_delta = 0.15;
-    const double v_slow = 0.25;
-    const double omega = kin.compute_yaw_rate(v_slow, target_delta);
-    auto cmd4 = kin.calculate(v_slow, omega);
-    assert(std::abs(cmd4.steering_angle_rad - target_delta) < 1e-6);
+    // Saturation & non-finite guards
+    assert(to_milli_i16(50.0) == 32767);
+    assert(to_milli_i16(-50.0) == -32768);
+    assert(to_milli_i16(std::numeric_limits<double>::quiet_NaN()) == 0);
+    assert(to_milli_i16(std::numeric_limits<double>::infinity()) == 0);
 
-    // Non-finite input guard
-    auto cmd_nan = kin.calculate(std::numeric_limits<double>::quiet_NaN(), 0.5);
-    assert(cmd_nan.speed_mps == 0.0 && cmd_nan.steering_angle_rad == 0.0);
+    // Service & command name helpers
+    assert(std::string(deos_service_name(DEOS_SERVICE_MOTION)) == "MOTION");
+    assert(std::string(deos_command_name(DEOS_SERVICE_MOTION, DEOS_CMD_MOTION_CMD_VEL)) == "CMD_VEL");
+    assert(std::string(deos_command_name(DEOS_SERVICE_MOTION, DEOS_CMD_MOTION_SET_BRAKE)) == "SET_BRAKE");
 
     std::cout << "PASSED\n";
 }
@@ -134,18 +138,18 @@ void test_codec_and_mock_transport() {
     MockTransport mock;
     deos::DeosCodec codec(DEOS_NODE_ROS_BRIDGE);
 
-    deos_traction_gear_payload pl{DEOS_GEAR_DRIVE};
+    deos_motion_cmd_vel_payload pl{1500, -350};
     bool ok = codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                               DEOS_SERVICE_TRACTION, DEOS_NODE_TRACTION,
-                               DEOS_CMD_TRACTION_SET_GEAR, &pl, sizeof(pl));
+                               DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
+                               DEOS_CMD_MOTION_CMD_VEL, &pl, sizeof(pl));
 
     assert(ok);
     assert(mock.sent_packets.size() == 1);
     const auto& pkt = mock.sent_packets[0];
 
-    // Total length: 1 + 9 + 1 = 11 bytes
-    assert(pkt.size() == 11);
-    assert(pkt[0] == 10 && pkt[1] == DEOS_NODE_TRACTION && pkt[9] == 1);
+    // Total length: 1 + 9 + 4 = 14 bytes
+    assert(pkt.size() == 14);
+    assert(pkt[0] == 13 && pkt[1] == DEOS_NODE_CAN_BROADCAST && pkt[9] == 4);
 
     // Decode frame
     deos_header_t hdr;
@@ -155,11 +159,15 @@ void test_codec_and_mock_transport() {
     assert(valid);
     assert(hdr.version == DEOS_PROTOCOL_VERSION);
     assert(hdr.version == 0x12);
-    assert(hdr.service == DEOS_SERVICE_TRACTION);
-    assert(hdr.command == DEOS_CMD_TRACTION_SET_GEAR);
+    assert(hdr.service == DEOS_SERVICE_MOTION);
+    assert(hdr.command == DEOS_CMD_MOTION_CMD_VEL);
     assert(hdr.source == DEOS_NODE_ROS_BRIDGE);
-    assert(payload_len == 1);
-    assert(payload_ptr[0] == DEOS_GEAR_DRIVE);
+    assert(hdr.destination == DEOS_NODE_CAN_BROADCAST);
+    assert(payload_len == sizeof(deos_motion_cmd_vel_payload));
+    deos_motion_cmd_vel_payload decoded{};
+    std::memcpy(&decoded, payload_ptr, sizeof(decoded));
+    assert(decoded.linear_x == 1500);
+    assert(decoded.angular_z == -350);
 
     // Reject legacy v1.1 (0x11) frame
     auto legacy_pkt = pkt;
@@ -197,15 +205,17 @@ void test_codec_and_mock_transport() {
     // Failed sends must never be logged as successful sends.
     unsigned observed = 0;
     codec.set_tx_observer([&](const deos_header_t& h, const uint8_t* p, uint8_t n, bool sent) {
-        assert(h.command == DEOS_CMD_TRACTION_SET_GEAR && n == sizeof(pl));
-        assert(p[0] == DEOS_GEAR_DRIVE && !sent);
+        assert(h.service == DEOS_SERVICE_MOTION && h.command == DEOS_CMD_MOTION_CMD_VEL && n == sizeof(pl));
+        deos_motion_cmd_vel_payload obs{};
+        std::memcpy(&obs, p, sizeof(obs));
+        assert(obs.linear_x == 1500 && obs.angular_z == -350 && !sent);
         assert(deos::format_packet_log("TX", h, p, n, sent).find("SEND_FAILED") != std::string::npos);
         ++observed;
     });
     mock.send_success = false;
     assert(!codec.send_frame(mock, DEOS_PRIO_CRITICAL_CONTROL, DEOS_CLASS_COMMAND,
-                            DEOS_SERVICE_TRACTION, DEOS_NODE_TRACTION,
-                            DEOS_CMD_TRACTION_SET_GEAR, &pl, sizeof(pl)));
+                            DEOS_SERVICE_MOTION, DEOS_NODE_CAN_BROADCAST,
+                            DEOS_CMD_MOTION_CMD_VEL, &pl, sizeof(pl)));
     assert(observed == 1);
 
     std::cout << "PASSED\n";
@@ -247,7 +257,7 @@ int main() {
     std::cout << "   DEOS ADVANCED OOP UNIT TEST SUITE    \n";
     std::cout << "========================================\n";
 
-    test_kinematics();
+    test_motion_cmd_vel_passthrough();
     test_safety_supervisor();
     test_codec_and_mock_transport();
     test_dispatcher();

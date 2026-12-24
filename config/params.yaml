@@ -14,17 +14,12 @@
       deos_root: "/deos"
 
       # ------------------------------------------------------------------------
-      # 1. Araç Kinematiği (ROS REP-103 Ackermann Geometrisi)
-      #    +angular.z / +steering_angle = SOL dönüş, - = SAĞ dönüş
+      # 1. Hareket & Acil Duruş Parametreleri (Saf Passthrough — Kinematik Yok)
+      #    /cmd_vel linear.x (0.001 m/s) ve angular.z (0.001 rad/s) doğrudan
+      #    DEOS_SERVICE_MOTION (0x09) / DEOS_CMD_MOTION_CMD_VEL (0x01) ile
+      #    DEOS_NODE_CAN_BROADCAST (0xFE) üzerinden iletilir.
       # ------------------------------------------------------------------------
-      wheelbase: 2.0                   # Ön ve arka aks arası mesafe (metre)
-      max_steering_angle_rad: 0.60     # Maksimum ön tekerlek açısı (radyan, ~34.4°)
-      steering_sign: 1.0               # +1.0: REP-103 (+ = Sol), -1.0: Ters yön (+ = Sağ)
-      steering_gear_ratio: 1.0         # 1.0: Tekerlek açısı (Kolon açısı gerekirse dişli oranı girin)
-      direct_steering_mode: false      # true ise cmd_vel.angular.z doğrudan radyan açı kabul edilir
-      target_accel_mps2: 1.50          # Normal sürüş hedef ivmesi (m/s^2)
-      emergency_decel_mps2: 3.00       # Acil duruş / watchdog yavaşlama ivmesi (m/s^2)
-      steering_rate_deg_s: 90.0        # Direksiyon aktüatörü maksimum açısal hızı (deg/s)
+      emergency_decel_mps2: 3.00       # Acil duruş / E-Stop fren yavaşlama ivmesi (m/s^2)
 
       # ------------------------------------------------------------------------
       # 2. Ağ ve Hedef STM32 VCU İletişimi
