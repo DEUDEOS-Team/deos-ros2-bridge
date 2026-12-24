@@ -133,7 +133,6 @@ private:
     std::chrono::steady_clock::time_point last_imu_rx_time_{};
     std::chrono::steady_clock::time_point last_steering_rx_time_{};
     std::chrono::steady_clock::time_point last_traction_rx_time_{};
-    std::chrono::steady_clock::time_point last_bms_rx_time_{};
 
     // IMU Orientation Estimator (gyro Z yaw + complementary roll/pitch)
     std::mutex imu_mutex_;

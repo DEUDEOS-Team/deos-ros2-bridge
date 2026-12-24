@@ -404,7 +404,6 @@ void DeosRosBridge::send_vehicle_subscriptions()
     send_telemetry_subscription(DEOS_NODE_MAIN_STM32, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT, 250u);
     send_telemetry_subscription(DEOS_NODE_TRACTION, DEOS_SERVICE_TRACTION, DEOS_CMD_TRACTION_STATUS, 50u);
     send_telemetry_subscription(DEOS_NODE_STEERING, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_STATUS, 50u);
-    send_telemetry_subscription(DEOS_NODE_BMS_MAIN, DEOS_SERVICE_BMS, DEOS_CMD_BMS_STATUS, 500u);
 }
 
 void DeosRosBridge::send_stm32_heartbeat()
@@ -471,7 +470,6 @@ void DeosRosBridge::heartbeat_tick()
     bool need_vcu_hb = false;
     bool need_traction = false;
     bool need_steering = false;
-    bool need_bms = false;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         need_vcu_hb = (last_vcu_heartbeat_time_.time_since_epoch().count() == 0 ||
@@ -480,8 +478,6 @@ void DeosRosBridge::heartbeat_tick()
                          (now_sub - last_traction_rx_time_) > 3s);
         need_steering = (last_steering_rx_time_.time_since_epoch().count() == 0 ||
                          (now_sub - last_steering_rx_time_) > 3s);
-        need_bms = (last_bms_rx_time_.time_since_epoch().count() == 0 ||
-                    (now_sub - last_bms_rx_time_) > 3s);
     }
     if (need_vcu_hb) {
         send_telemetry_subscription(DEOS_NODE_MAIN_STM32, DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_HEARTBEAT, 250u);
@@ -491,9 +487,6 @@ void DeosRosBridge::heartbeat_tick()
     }
     if (need_steering) {
         send_telemetry_subscription(DEOS_NODE_STEERING, DEOS_SERVICE_STEERING, DEOS_CMD_STEERING_STATUS, 50u);
-    }
-    if (need_bms) {
-        send_telemetry_subscription(DEOS_NODE_BMS_MAIN, DEOS_SERVICE_BMS, DEOS_CMD_BMS_STATUS, 500u);
     }
 }
 
@@ -741,14 +734,10 @@ void DeosRosBridge::init_handlers()
 
     // 6. BMS Telemetry Handler
     dispatcher_->register_handler(DEOS_CLASS_STATUS, DEOS_SERVICE_BMS, DEOS_CMD_BMS_STATUS,
-        [this](const deos_header_t&, const uint8_t* payload, uint8_t len) {
-            if (len >= sizeof(deos_bms_status_payload)) {
+        [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
+            if (header.source == DEOS_NODE_BMS_MAIN && len >= sizeof(deos_bms_status_payload)) {
                 const uint16_t pack_voltage = deos_get_u16_le(payload + offsetof(deos_bms_status_payload, pack_voltage));
                 const uint16_t soc = deos_get_u16_le(payload + offsetof(deos_bms_status_payload, state_of_charge));
-                {
-                    std::lock_guard<std::mutex> lock(state_mutex_);
-                    last_bms_rx_time_ = std::chrono::steady_clock::now();
-                }
                 auto volt_msg = std::make_unique<std_msgs::msg::Float32>();
                 volt_msg->data = static_cast<float>(pack_voltage) * 0.01f;
                 bms_voltage_pub_->publish(std::move(volt_msg));
