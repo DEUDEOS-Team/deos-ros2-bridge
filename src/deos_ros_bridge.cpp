@@ -547,15 +547,15 @@ void DeosRosBridge::init_handlers()
         [this](const deos_header_t& header, const uint8_t* payload, uint8_t len) {
             if (header.message_class == DEOS_CLASS_STATUS &&
                 header.source == DEOS_NODE_IMU && header.destination == codec_->source_node_id() &&
-                len == sizeof(deos_imu_all_data_payload)) {
-                const double ax = deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, accel_x)) * 0.01;
-                const double ay = deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, accel_y)) * 0.01;
-                const double az = deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, accel_z)) * 0.01;
+                len == sizeof(deos_imu_all_payload)) {
+                const double ax = deos_get_i16_le(payload + offsetof(deos_imu_all_payload, accel_x)) * 0.01;
+                const double ay = deos_get_i16_le(payload + offsetof(deos_imu_all_payload, accel_y)) * 0.01;
+                const double az = deos_get_i16_le(payload + offsetof(deos_imu_all_payload, accel_z)) * 0.01;
 
                 constexpr double DEG_TO_RAD = M_PI / 180.0;
-                const double gx = (deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, gyro_x)) * 0.01) * DEG_TO_RAD;
-                const double gy = (deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, gyro_y)) * 0.01) * DEG_TO_RAD;
-                const double gz = (deos_get_i16_le(payload + offsetof(deos_imu_all_data_payload, gyro_z)) * 0.01) * DEG_TO_RAD;
+                const double gx = (deos_get_i16_le(payload + offsetof(deos_imu_all_payload, gyro_x)) * 0.01) * DEG_TO_RAD;
+                const double gy = (deos_get_i16_le(payload + offsetof(deos_imu_all_payload, gyro_y)) * 0.01) * DEG_TO_RAD;
+                const double gz = (deos_get_i16_le(payload + offsetof(deos_imu_all_payload, gyro_z)) * 0.01) * DEG_TO_RAD;
 
                 double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
                 {
